@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 import numpy as np
 import requests
 from PIL import Image
 
 DEFAULT_BASE_URL = "https://modelpop.dev"
-CLIENT_VERSION = "1.0.0"
+ALLOWED_SERVICE_DOMAIN = "modelpop.dev"
+CLIENT_VERSION = "1.0.1"
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 5
 
 SUCCESS_STATUSES = frozenset({"completed", "succeeded", "success", "done"})
 FAILURE_STATUSES = frozenset({"failed", "fail", "failure", "error", "expired", "cancelled", "canceled"})
@@ -116,9 +121,157 @@ def resolve_api_key(api_key: str = "") -> str:
     return key
 
 
-def resolve_base_url(base_url: str = "") -> str:
-    url = (base_url or "").strip() or (os.environ.get("MODELPOP_BASE_URL") or DEFAULT_BASE_URL).strip()
-    return url.rstrip("/")
+def _is_allowed_service_hostname(hostname: str) -> bool:
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return host == ALLOWED_SERVICE_DOMAIN or host.endswith(f".{ALLOWED_SERVICE_DOMAIN}")
+
+
+def _assert_global_dns(hostname: str, port: int = 443) -> None:
+    """Reject hostnames resolving to loopback, private, link-local, or non-global IPs."""
+    try:
+        # Reject raw IP literals unconditionally (service hosts must be *.modelpop.dev domain names)
+        ipaddress.ip_address(hostname)
+        raise ValueError(f"Direct IP addresses are not allowed for ModelPop requests: {hostname}")
+    except ValueError as exc:
+        if "Direct IP addresses are not allowed" in str(exc):
+            raise
+
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        if os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"):
+            return
+        raise ValueError(f"Failed to resolve ModelPop host '{hostname}': {exc}") from exc
+
+    if not infos:
+        raise ValueError(f"ModelPop host '{hostname}' did not resolve to any IP address.")
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if not ip_obj.is_global:
+            raise ValueError(
+                f"Blocked non-global IP '{ip_str}' resolved for host '{hostname}' (SSRF protection)."
+            )
+
+
+def validate_service_url(raw_url: str) -> str:
+    """Validate that a URL uses HTTPS on ModelPop's own hosts with no credentials or non-global IPs."""
+    text = str(raw_url or "").strip()
+    if not text:
+        raise ValueError("URL cannot be empty.")
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() != "https":
+        raise ValueError(f"Only https:// URLs on {ALLOWED_SERVICE_DOMAIN} are allowed (got scheme '{parsed.scheme}').")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Embedded credentials in URLs are not allowed.")
+    host = (parsed.hostname or "").strip().lower()
+    if not _is_allowed_service_hostname(host):
+        raise ValueError(
+            f"Untrusted host '{host}': only {ALLOWED_SERVICE_DOMAIN} and *.{ALLOWED_SERVICE_DOMAIN} are allowed."
+        )
+    if parsed.port not in (None, 443):
+        raise ValueError(f"Non-standard port '{parsed.port}' is not allowed for ModelPop requests.")
+    _assert_global_dns(host, 443)
+    return text
+
+
+def is_allowed_service_url(raw_url: str) -> bool:
+    try:
+        validate_service_url(raw_url)
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_base_url() -> str:
+    """Resolve the API root strictly from the operator's MODELPOP_BASE_URL env var on modelpop.dev hosts."""
+    raw = (os.environ.get("MODELPOP_BASE_URL") or DEFAULT_BASE_URL).strip()
+    validated = validate_service_url(raw)
+    parsed = urlsplit(validated)
+    if parsed.query or parsed.fragment:
+        raise ValueError("MODELPOP_BASE_URL must not contain query parameters or URL fragments.")
+    return validated.rstrip("/")
+
+
+def _safe_service_request(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    json_body: Any = None,
+    data: Any = None,
+    files: Any = None,
+    timeout: float = 60.0,
+    stream: bool = False,
+) -> requests.Response:
+    """Execute an HTTPS request strictly to ModelPop's own hosts, validating every redirect hop."""
+    current_url = validate_service_url(url)
+    current_method = method.upper()
+    req_headers = dict(headers or {})
+    req_json = json_body
+    req_data = data
+    req_files = files
+    initial_host = (urlsplit(current_url).hostname or "").strip().lower()
+
+    for _ in range(_MAX_REDIRECTS + 1):
+        resp = requests.request(
+            current_method,
+            current_url,
+            headers=req_headers,
+            json=req_json,
+            data=req_data,
+            files=req_files,
+            timeout=timeout,
+            stream=stream,
+            allow_redirects=False,
+        )
+        status = getattr(resp, "status_code", 200)
+        location = (getattr(resp, "headers", None) or {}).get("Location") or (getattr(resp, "headers", None) or {}).get("location")
+        if status in _REDIRECT_STATUSES and location:
+            if hasattr(resp, "close"):
+                resp.close()
+            next_url = validate_service_url(urljoin(current_url, str(location)))
+            next_host = (urlsplit(next_url).hostname or "").strip().lower()
+            if next_host != initial_host:
+                for key in list(req_headers.keys()):
+                    if key.lower() == "authorization":
+                        req_headers.pop(key, None)
+            if status == 303 or (status in (301, 302) and current_method == "POST"):
+                current_method = "GET"
+                req_json = None
+                req_data = None
+                req_files = None
+            current_url = next_url
+            continue
+        return resp
+
+    raise RuntimeError(f"Too many redirects (>{_MAX_REDIRECTS}) while requesting {url}.")
+
+
+def sanitize_filename_component(raw: str, fallback: str, max_len: int = 40) -> str:
+    """Return a strictly safe single-component ASCII filename stem (no path separators or dots)."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(raw or "")).strip("_-")[:max_len]
+    return cleaned or fallback
+
+
+def resolve_safe_output_path(output_dir: str, prefix: str, task_id: str) -> Path:
+    """Build a sanitized MP4 path guaranteed to stay strictly inside output_dir."""
+    out_root = Path(output_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    safe_prefix = sanitize_filename_component(prefix.lower(), "modelpop_video", max_len=40)
+    safe_id = sanitize_filename_component(task_id or str(int(time.time())), str(int(time.time())), max_len=48)
+    leaf = f"{safe_prefix}_{safe_id}.mp4"
+    if Path(leaf).name != leaf or "/" in leaf or "\\" in leaf or ".." in leaf:
+        raise ValueError(f"Unsafe output filename generated: {leaf}")
+    candidate = out_root / leaf
+    if candidate.is_symlink():
+        raise ValueError(f"Refusing to write to symlink target: {candidate}")
+    resolved = candidate.resolve()
+    if resolved.parent != out_root or not resolved.is_relative_to(out_root):
+        raise ValueError(f"Resolved output path escapes output directory: {resolved}")
+    return resolved
 
 
 def resolve_model_id(selected_model: str, custom_model_id: str = "") -> str:
@@ -186,10 +339,11 @@ def raise_for_api_error(resp: requests.Response, context: str) -> None:
     raise RuntimeError(f"ModelPop {context} failed (HTTP {status}): {detail}")
 
 
-def fetch_live_catalog(base_url: str = "", timeout: float = 4.0) -> list[dict[str, Any]]:
+def fetch_live_catalog(timeout: float = 4.0) -> list[dict[str, Any]]:
     """Fetch live enabled models from public GET /api/pricing (no auth required)."""
-    root = resolve_base_url(base_url)
-    resp = requests.get(
+    root = resolve_base_url()
+    resp = _safe_service_request(
+        "GET",
         f"{root}/api/pricing",
         headers=build_headers(require_auth=False, json_body=False),
         timeout=timeout,
@@ -216,7 +370,7 @@ def _classify_model_modality(row: dict[str, Any]) -> str:
     return "text"
 
 
-def get_dynamic_model_choices(kind: str, base_url: str = "") -> list[str]:
+def get_dynamic_model_choices(kind: str) -> list[str]:
     """Return live /api/pricing models merged with curated defaults (60s failure cooldown offline)."""
     defaults_map = {
         "image": DEFAULT_IMAGE_MODELS,
@@ -231,7 +385,7 @@ def get_dynamic_model_choices(kind: str, base_url: str = "") -> list[str]:
         return defaults
 
     try:
-        rows = fetch_live_catalog(base_url=base_url, timeout=3.0)
+        rows = fetch_live_catalog(timeout=3.0)
         grouped: dict[str, list[str]] = {"image": [], "video": [], "midjourney": []}
         for row in rows:
             if not isinstance(row, dict):
@@ -291,8 +445,8 @@ def _encode_bytes_as_png(raw_bytes: bytes) -> bytes:
     return buf.getvalue()
 
 
-def resolve_reference_to_png_bytes(item: bytes | str, timeout: int = 60) -> bytes:
-    """Convert raw bytes, data:image/... URI, or http(s) URL into valid PNG bytes for multipart uploads."""
+def resolve_reference_to_png_bytes(item: bytes | str) -> bytes:
+    """Convert raw bytes or inline data:image/... URI into valid PNG bytes (never fetches remote URLs)."""
     if isinstance(item, (bytes, bytearray)):
         return bytes(item)
     text = str(item or "").strip()
@@ -301,11 +455,10 @@ def resolve_reference_to_png_bytes(item: bytes | str, timeout: int = 60) -> byte
             raise ValueError("Invalid data:image URI (missing comma separator).")
         _, b64_part = text.split(",", 1)
         return _encode_bytes_as_png(base64.b64decode(b64_part))
-    if text.startswith("http://") or text.startswith("https://"):
-        dl = requests.get(text, timeout=timeout)
-        raise_for_api_error(dl, "reference image download")
-        return _encode_bytes_as_png(dl.content)
-    raise ValueError(f"Unsupported reference image value: {text[:80]}")
+    raise ValueError(
+        "Server-side fetching of arbitrary reference image URLs is disabled for SSRF protection. "
+        "Wire ComfyUI IMAGE tensors directly into reference_image or pass inline data:image/ URIs."
+    )
 
 
 def comfy_image_to_png_bytes(image_tensor: Any, max_images: int = 14) -> list[bytes]:
@@ -352,7 +505,7 @@ def parse_url_lines(raw: str, limit: int = 14) -> list[str]:
     out: list[str] = []
     for line in (raw or "").splitlines():
         item = line.strip()
-        if item.startswith("http://") or item.startswith("https://") or item.startswith("data:image/"):
+        if item.startswith("https://") or item.startswith("data:image/"):
             out.append(item)
             if len(out) >= limit:
                 break
@@ -620,7 +773,9 @@ def build_image_payload(
     if is_seedream:
         body["size"] = resolve_seedream_size(resolution, aspect_ratio)
         body["n"] = 1
+        body["response_format"] = "b64_json"
     elif not is_mj:
+        body["response_format"] = "b64_json"
         if resolution and resolution.lower() != "auto":
             body["resolution"] = resolution
             if has_refs and is_unified_clarity:
@@ -633,6 +788,8 @@ def build_image_payload(
             body["n"] = int(n)
     elif is_async_mj:
         body["n"] = 1
+    else:
+        body["response_format"] = "b64_json"
 
     if not has_binary_images and refs:
         if is_seedream:
@@ -698,14 +855,21 @@ def _extract_image_entries(resp_json: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def decode_images_to_numpy(resp_json: dict[str, Any], timeout: int = 120) -> tuple[np.ndarray, list[str]]:
-    """Convert ModelPop image response (url or b64_json) to (B, H, W, 3) float32 array."""
+def decode_images_to_numpy(
+    resp_json: dict[str, Any],
+    timeout: int = 120,
+    *,
+    task_id: str = "",
+    api_key: str = "",
+) -> tuple[np.ndarray, list[str]]:
+    """Convert ModelPop image response (b64_json or verified ModelPop HTTPS proxy/host) to (B, H, W, 3) float32 array."""
     items = _extract_image_entries(resp_json)
     if not items:
         raise RuntimeError(f"ModelPop returned no image data: {json.dumps(resp_json)[:400]}")
 
     arrays: list[np.ndarray] = []
     urls: list[str] = []
+    proxy_fetched = False
     for item in items:
         raw_bytes: bytes | None = None
         img_url = str(item.get("url") or item.get("image_url") or "").strip()
@@ -714,10 +878,26 @@ def decode_images_to_numpy(resp_json: dict[str, Any], timeout: int = 120) -> tup
         b64_data = str(item.get("b64_json") or "").strip()
         if b64_data:
             raw_bytes = base64.b64decode(b64_data)
-        elif img_url:
-            dl = requests.get(img_url, timeout=timeout)
+        elif img_url and is_allowed_service_url(img_url):
+            # Download strictly over HTTPS from ModelPop's own hosts with every redirect hop validated.
+            dl = _safe_service_request("GET", img_url, timeout=timeout)
             raise_for_api_error(dl, "image download")
             raw_bytes = dl.content
+        elif task_id and api_key and not proxy_fetched:
+            # Async image tasks (e.g. /generations) stream via ModelPop's own authenticated artifact proxy.
+            proxy_url = f"{resolve_base_url()}/v1/tasks/{quote(task_id, safe='')}/artifacts/image/content"
+            dl = _safe_service_request(
+                "GET",
+                proxy_url,
+                headers=build_headers(api_key, json_body=False),
+                timeout=timeout,
+            )
+            raise_for_api_error(dl, f"task image download ({task_id})")
+            raw_bytes = dl.content
+            proxy_fetched = True
+        elif img_url:
+            # Reject untrusted external image hosts without making any outbound request (SSRF protection).
+            validate_service_url(img_url)
         if not raw_bytes:
             continue
         pil = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
@@ -753,27 +933,27 @@ def download_video_file(
     video_url: str,
     task_id: str,
     api_key: str,
-    base_url: str,
     output_dir: str,
     prefix: str,
     timeout: int = 180,
 ) -> tuple[str, str]:
-    """Download video MP4 from direct URL or fall back to authenticated GET /v1/videos/{task_id}/content."""
-    out_path = Path(output_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    safe_id = "".join(ch for ch in (task_id or str(int(time.time()))) if ch.isalnum() or ch in ("-", "_"))[:48]
-    filename = out_path / f"{prefix}_{safe_id}.mp4"
-    root = resolve_base_url(base_url)
+    """Download video MP4 strictly over HTTPS from ModelPop's own hosts into a sanitized output path."""
+    filename = resolve_safe_output_path(output_dir, prefix, task_id)
+    root = resolve_base_url()
 
     def _stream_to_file(url: str, headers: dict[str, str] | None = None) -> None:
-        with requests.get(url, headers=headers, stream=True, allow_redirects=True, timeout=timeout) as resp:
+        resp = _safe_service_request("GET", url, headers=headers, stream=True, timeout=timeout)
+        try:
             raise_for_api_error(resp, "video download")
             with filename.open("wb") as fh:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if chunk:
                         fh.write(chunk)
+        finally:
+            if hasattr(resp, "close"):
+                resp.close()
 
-    if video_url:
+    if video_url and is_allowed_service_url(video_url):
         try:
             _stream_to_file(video_url)
             return video_url, str(filename)
@@ -786,6 +966,10 @@ def download_video_file(
         _stream_to_file(content_url, headers=build_headers(api_key, json_body=False))
         return video_url or content_url, str(filename)
 
+    if video_url:
+        raise ValueError(
+            f"Refusing to download video from non-{ALLOWED_SERVICE_DOMAIN} host without a ModelPop task_id."
+        )
     return "", ""
 
 
@@ -799,20 +983,31 @@ def generate_images(
     n: int = 1,
     reference_images: list[str] | None = None,
     reference_image_bytes: list[bytes] | None = None,
-    base_url: str = "",
     poll_interval: int = 6,
     timeout: int = 600,
 ) -> tuple[Any, list[str], str, dict[str, Any]]:
-    """Submit image or Midjourney generation (sync /v1/images/generations, multipart /v1/images/edits, or async /generations)."""
+    """Submit image or Midjourney generation strictly to ModelPop's own HTTPS API root."""
     bin_imgs = list(reference_image_bytes or [])
-    merged_refs = list(reference_images or [])
+    raw_refs = [str(u).strip() for u in (reference_images or []) if str(u).strip()]
+    inline_data_refs = [u for u in raw_refs if u.startswith("data:image/")]
+    remote_url_refs = [u for u in raw_refs if not u.startswith("data:image/")]
+
     lower = (model or "").strip().lower()
     is_mj = lower in ASYNC_MIDJOURNEY_MODELS or lower.startswith("midjourney-imagine-")
     is_seedream = "seedream" in lower
-    # Standard OpenAI-compatible image edit routes expect multipart PNG uploads for BOTH
-    # wired ComfyUI tensors and pasted URLs; Seedream natively supports JSON URL edits.
-    use_multipart = (not is_mj) and (bool(bin_imgs) or (bool(merged_refs) and not is_seedream))
 
+    # Never fetch remote reference URLs from the ComfyUI server (SSRF protection).
+    # Multipart uploads are used ONLY for in-memory ComfyUI IMAGE tensors and inline data:image/ URIs.
+    has_local_media = bool(bin_imgs) or bool(inline_data_refs)
+    if has_local_media and remote_url_refs and not is_mj:
+        raise ValueError(
+            "Do not mix wired ComfyUI IMAGE tensors with remote reference_image_urls in one edit request "
+            "(server-side fetching of arbitrary URLs is disabled). Wire all references as ComfyUI IMAGE tensors "
+            "or pass only https:// URLs."
+        )
+    use_multipart = (not is_mj) and has_local_media
+
+    merged_refs = list(raw_refs)
     if bin_imgs and not use_multipart:
         merged_refs.extend(
             f"data:image/png;base64,{base64.b64encode(raw).decode('ascii')}" for raw in bin_imgs
@@ -827,17 +1022,18 @@ def generate_images(
         reference_images=merged_refs,
         has_binary_images=use_multipart,
     )
-    root = resolve_base_url(base_url)
+    root = resolve_base_url()
     req_timeout = 600 if "midjourney" in lower else 180
 
     if use_multipart:
         form_data = {k: str(v) for k, v in payload.items()}
         all_pngs: list[bytes] = [resolve_reference_to_png_bytes(b) for b in bin_imgs]
-        for ref in merged_refs:
+        for ref in inline_data_refs:
             all_pngs.append(resolve_reference_to_png_bytes(ref))
-        field_name = "image[]" if len(all_pngs) > 1 and "seedream" not in lower else "image"
+        field_name = "image[]" if len(all_pngs) > 1 and not is_seedream else "image"
         files = [(field_name, (f"reference_{idx + 1}.png", content, "image/png")) for idx, content in enumerate(all_pngs)]
-        resp = requests.post(
+        resp = _safe_service_request(
+            "POST",
             f"{root}{endpoint}",
             headers=build_headers(api_key, json_body=False),
             data=form_data,
@@ -845,10 +1041,11 @@ def generate_images(
             timeout=req_timeout,
         )
     else:
-        resp = requests.post(
+        resp = _safe_service_request(
+            "POST",
             f"{root}{endpoint}",
             headers=build_headers(api_key),
-            json=payload,
+            json_body=payload,
             timeout=req_timeout,
         )
     raise_for_api_error(resp, f"image request ({model})")
@@ -859,7 +1056,12 @@ def generate_images(
         poll_url = f"{root}/generations/{quote(task_id, safe='')}"
         deadline = time.time() + timeout
         while time.time() < deadline:
-            poll = requests.get(poll_url, headers=build_headers(api_key, json_body=False), timeout=30)
+            poll = _safe_service_request(
+                "GET",
+                poll_url,
+                headers=build_headers(api_key, json_body=False),
+                timeout=30,
+            )
             raise_for_api_error(poll, f"generation poll ({task_id})")
             data = poll.json()
             status = str(data.get("status") or data.get("state") or "").strip().lower()
@@ -878,7 +1080,7 @@ def generate_images(
         else:
             raise TimeoutError(f"Timed out after {timeout}s waiting for ModelPop generation task {task_id}.")
 
-    np_batch, urls = decode_images_to_numpy(data, timeout=180)
+    np_batch, urls = decode_images_to_numpy(data, timeout=180, task_id=task_id, api_key=api_key)
     return to_comfy_image_tensor(np_batch), urls, task_id, data
 
 
@@ -886,14 +1088,13 @@ def submit_and_poll_video(
     *,
     api_key: str,
     payload: dict[str, Any],
-    base_url: str = "",
     poll_interval: int = 5,
     timeout: int = 600,
 ) -> tuple[str, str, dict[str, Any]]:
-    """Submit unified POST /v1/videos and poll GET /v1/videos/{task_id} until terminal status."""
-    root = resolve_base_url(base_url)
+    """Submit unified POST /v1/videos and poll GET /v1/videos/{task_id} strictly on ModelPop's HTTPS host."""
+    root = resolve_base_url()
     headers = build_headers(api_key)
-    resp = requests.post(f"{root}/v1/videos", headers=headers, json=payload, timeout=60)
+    resp = _safe_service_request("POST", f"{root}/v1/videos", headers=headers, json_body=payload, timeout=60)
     raise_for_api_error(resp, f"video submit ({payload.get('model', 'unknown')})")
     submitted = resp.json()
 
@@ -910,7 +1111,12 @@ def submit_and_poll_video(
     deadline = time.time() + timeout
     poll_url = f"{root}/v1/videos/{quote(task_id, safe='')}"
     while time.time() < deadline:
-        poll = requests.get(poll_url, headers=build_headers(api_key, json_body=False), timeout=30)
+        poll = _safe_service_request(
+            "GET",
+            poll_url,
+            headers=build_headers(api_key, json_body=False),
+            timeout=30,
+        )
         raise_for_api_error(poll, f"video poll ({task_id})")
         body = poll.json()
         status = str(body.get("status") or body.get("state") or "").strip().lower()

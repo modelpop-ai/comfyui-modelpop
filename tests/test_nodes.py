@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import importlib.util
 import io
+import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -25,6 +27,10 @@ spec.loader.exec_module(mod)
 client = sys.modules["comfyui_modelpop.modelpop_client"]
 
 
+def _fake_public_dns(host: str, port: int, *args, **kwargs):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.21.0.1", port))]
+
+
 def _sample_png_bytes(fmt: str = "PNG") -> bytes:
     img = Image.new("RGB", (8, 6), color=(12, 128, 240))
     buf = io.BytesIO()
@@ -43,6 +49,7 @@ def _sample_comfy_image(batch: int = 1, channels: int = 3) -> np.ndarray:
 def _ok_resp(payload: dict) -> MagicMock:
     resp = MagicMock()
     resp.status_code = 200
+    resp.headers = {}
     resp.json.return_value = payload
     resp.text = ""
     return resp
@@ -338,18 +345,14 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.build_image_payload(model="Seedream5.5", prompt="x", n=2)
 
-    @patch("comfyui_modelpop.modelpop_client.requests.get")
-    @patch("comfyui_modelpop.modelpop_client.requests.post")
-    def test_multipart_image_edit_sends_clarity_fields_and_converts_jpeg_and_data_uri_to_png(
-        self, mock_post: MagicMock, mock_get: MagicMock
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
+    def test_multipart_image_edit_sends_clarity_fields_and_converts_data_uri_to_png(
+        self, mock_req: MagicMock, _mock_dns: MagicMock
     ) -> None:
-        mock_post.return_value = _ok_resp({"data": [{"b64_json": _sample_png_b64()}]})
-        jpeg_resp = MagicMock()
-        jpeg_resp.status_code = 200
-        jpeg_resp.content = _sample_png_bytes("JPEG")
-        mock_get.return_value = jpeg_resp
+        mock_req.return_value = _ok_resp({"data": [{"b64_json": _sample_png_b64()}]})
 
-        # Mix wired 1-channel tensor + JPEG URL + data:image URI
+        # Mix wired 1-channel tensor + inline JPEG data:image URI (zero server-side remote fetch!)
         data_uri = f"data:image/jpeg;base64,{base64.b64encode(_sample_png_bytes('JPEG')).decode('ascii')}"
         node = mod.NODE_CLASS_MAPPINGS["ModelPopImageNode"]()
         tensor, _, _ = node.run(
@@ -357,43 +360,42 @@ class TestComfyUIBackendContracts(unittest.TestCase):
             prompt="misty mountains",
             resolution="4K",
             reference_image=_sample_comfy_image(1, channels=1),
-            reference_image_urls=f"https://example.com/photo.jpg\n{data_uri}",
+            reference_image_urls=data_uri,
             api_key="sk-test",
         )
         self.assertEqual(tuple(tensor.shape), (1, 6, 8, 3))
-        self.assertTrue(mock_post.call_args.args[0].endswith("/v1/images/edits"))
+        self.assertEqual(mock_req.call_args.args[0], "POST")
+        self.assertTrue(mock_req.call_args.args[1].endswith("/v1/images/edits"))
+        self.assertFalse(mock_req.call_args.kwargs["allow_redirects"])
 
-        # Must include resolution + imageSize + quality for unified clarity models on /edits
-        form_data = mock_post.call_args.kwargs["data"]
+        # Must include resolution + imageSize + quality + response_format=b64_json on /edits
+        form_data = mock_req.call_args.kwargs["data"]
         self.assertEqual(form_data["resolution"], "4K")
         self.assertEqual(form_data["imageSize"], "4K")
         self.assertEqual(form_data["quality"], "4K")
+        self.assertEqual(form_data["response_format"], "b64_json")
 
-        # All 3 parts must be normalized PNG bytes under image[]
-        files = mock_post.call_args.kwargs["files"]
-        self.assertEqual(len(files), 3)
+        # Both parts must be normalized PNG bytes under image[]
+        files = mock_req.call_args.kwargs["files"]
+        self.assertEqual(len(files), 2)
         for field_name, (fname, raw_bytes, mime) in files:
             self.assertEqual(field_name, "image[]")
             self.assertTrue(fname.endswith(".png"))
             self.assertEqual(mime, "image/png")
             self.assertTrue(raw_bytes.startswith(b"\x89PNG"))
 
-        # URL-only edit on OpenAI-compatible image model (gpt-image-2.6-flare) also uploads multipart PNG
-        mock_post.reset_mock()
-        node.run(
-            model="gpt-image-2.6-flare",
-            prompt="sunset lighting",
-            resolution="2K",
-            reference_image_urls="https://example.com/photo.jpg",
-            api_key="sk-test",
-        )
-        self.assertTrue(mock_post.call_args.args[0].endswith("/v1/images/edits"))
-        self.assertIn("files", mock_post.call_args.kwargs)
-        self.assertEqual(mock_post.call_args.kwargs["data"]["imageSize"], "2K")
-        self.assertEqual(mock_post.call_args.kwargs["files"][0][0], "image")
+        # Mixing wired IMAGE + remote https:// URL is rejected (never SSRF-fetches remote URLs)
+        with self.assertRaises(ValueError):
+            node.run(
+                model="nano-banana-3",
+                prompt="mix",
+                reference_image=_sample_comfy_image(1),
+                reference_image_urls="https://example.com/photo.jpg",
+                api_key="sk-test",
+            )
 
-        # URL-only edit on Seedream5.5 stays native JSON on /v1/images/edits
-        mock_post.reset_mock()
+        # URL-only edit on Seedream5.5 stays native JSON on /v1/images/edits (no server-side fetch)
+        mock_req.reset_mock()
         node.run(
             model="Seedream5.5",
             prompt="ceramic glaze",
@@ -402,10 +404,11 @@ class TestComfyUIBackendContracts(unittest.TestCase):
             reference_image_urls="https://example.com/photo.jpg",
             api_key="sk-test",
         )
-        self.assertTrue(mock_post.call_args.args[0].endswith("/v1/images/edits"))
-        self.assertIn("json", mock_post.call_args.kwargs)
-        self.assertEqual(mock_post.call_args.kwargs["json"]["size"], "2048x1152")
-        self.assertEqual(mock_post.call_args.kwargs["json"]["image"], "https://example.com/photo.jpg")
+        self.assertTrue(mock_req.call_args.args[1].endswith("/v1/images/edits"))
+        self.assertIn("json", mock_req.call_args.kwargs)
+        self.assertEqual(mock_req.call_args.kwargs["json"]["size"], "2048x1152")
+        self.assertEqual(mock_req.call_args.kwargs["json"]["image"], "https://example.com/photo.jpg")
+        self.assertEqual(mock_req.call_args.kwargs["json"]["response_format"], "b64_json")
 
     def test_14_image_cap_no_off_by_one_and_single_channel_tensor(self) -> None:
         # 1-channel tensor must convert cleanly without ValueError
@@ -428,48 +431,50 @@ class TestComfyUIBackendContracts(unittest.TestCase):
             self.assertEqual(len(mock_gen.call_args.kwargs["reference_images"]), 14)
             self.assertEqual(len(mock_gen.call_args.kwargs["reference_image_bytes"]), 0)
 
-    @patch("comfyui_modelpop.modelpop_client.requests.get")
-    @patch("comfyui_modelpop.modelpop_client.requests.post")
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
     def test_video_poller_moderation_blocked_completed_and_api_error_detail(
-        self, mock_post: MagicMock, mock_get: MagicMock
+        self, mock_req: MagicMock, _mock_dns: MagicMock
     ) -> None:
         # 1) API HTTP 400 surfaces actual backend error.message
         bad_resp = MagicMock()
         bad_resp.status_code = 400
+        bad_resp.headers = {}
         bad_resp.json.return_value = {"error": {"code": "insufficient_balance", "message": "Please top up USD credits"}}
         bad_resp.text = ""
-        mock_post.return_value = bad_resp
+        mock_req.return_value = bad_resp
         with self.assertRaises(RuntimeError) as ctx_err:
             client.submit_and_poll_video(api_key="sk-test", payload={"model": "seedance-2.5", "prompt": "x"})
         self.assertIn("insufficient_balance: Please top up USD credits", str(ctx_err.exception))
 
         # 2) status="completed" + error={code:"moderation_blocked"} with no URL must fail cleanly (not 404 /content)
-        mock_post.return_value = _ok_resp({"id": "grok_mod_1"})
-        mock_get.return_value = _ok_resp(
-            {
-                "id": "grok_mod_1",
-                "status": "completed",
-                "error": {"code": "moderation_blocked", "message": "The generated video was blocked by content moderation."},
-            }
-        )
+        mock_req.side_effect = [
+            _ok_resp({"id": "grok_mod_1"}),
+            _ok_resp(
+                {
+                    "id": "grok_mod_1",
+                    "status": "completed",
+                    "error": {"code": "moderation_blocked", "message": "The generated video was blocked by content moderation."},
+                }
+            ),
+        ]
         with self.assertRaises(RuntimeError) as ctx_mod:
             client.submit_and_poll_video(api_key="sk-test", payload={"model": "grok-imagine-video-1.5", "prompt": "x"})
         self.assertIn("moderation_blocked", str(ctx_mod.exception))
 
-    @patch("comfyui_modelpop.modelpop_client.requests.get")
-    @patch("comfyui_modelpop.modelpop_client.requests.post")
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
     def test_video_poller_done_status_and_content_fallback_download(
-        self, mock_post: MagicMock, mock_get: MagicMock
+        self, mock_req: MagicMock, _mock_dns: MagicMock
     ) -> None:
-        mock_post.return_value = _ok_resp({"id": "vid/999"})
+        submit_resp = _ok_resp({"id": "vid/999"})
         poll_resp = _ok_resp({"id": "vid/999", "status": "done"})
 
         content_resp = MagicMock()
         content_resp.status_code = 200
+        content_resp.headers = {}
         content_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42"]
-        content_resp.__enter__.return_value = content_resp
-        content_resp.__exit__.return_value = None
-        mock_get.side_effect = [poll_resp, content_resp]
+        mock_req.side_effect = [submit_resp, poll_resp, content_resp]
 
         with tempfile.TemporaryDirectory() as tmpdir:
             with patch("comfyui_modelpop.nodes._default_output_dir", return_value=tmpdir):
@@ -484,12 +489,13 @@ class TestComfyUIBackendContracts(unittest.TestCase):
             self.assertEqual(task_id, "vid/999")
             self.assertTrue(url.endswith("/v1/videos/vid%2F999/content"))
             self.assertTrue(Path(local_path).exists())
-            self.assertTrue(mock_get.call_args_list[1].args[0].endswith("/v1/videos/vid%2F999/content"))
+            self.assertEqual(Path(local_path).resolve().parent, Path(tmpdir).resolve())
+            self.assertTrue(mock_req.call_args_list[2].args[1].endswith("/v1/videos/vid%2F999/content"))
 
-    @patch("comfyui_modelpop.modelpop_client.requests.get")
-    @patch("comfyui_modelpop.modelpop_client.requests.post")
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
     def test_midjourney_async_variants_reject_refs_and_v7_flag_guard(
-        self, mock_post: MagicMock, mock_get: MagicMock
+        self, mock_req: MagicMock, _mock_dns: MagicMock
     ) -> None:
         with self.assertRaises(ValueError):
             client.build_image_payload(model="midjourney-imagine-v7", prompt="cabin --stop 80")
@@ -504,8 +510,10 @@ class TestComfyUIBackendContracts(unittest.TestCase):
             ep, _ = client.build_image_payload(model=async_model, prompt="studio")
             self.assertEqual(ep, "/generations")
 
-        mock_post.return_value = _ok_resp({"task_id": "mj_77"})
-        mock_get.return_value = _ok_resp({"status": "done", "data": [{"b64_json": _sample_png_b64()}]})
+        mock_req.side_effect = [
+            _ok_resp({"task_id": "mj_77"}),
+            _ok_resp({"status": "done", "data": [{"b64_json": _sample_png_b64()}]}),
+        ]
 
         node = mod.NODE_CLASS_MAPPINGS["ModelPopMidjourneyNode"]()
         tensor, _, task_id, _ = node.run(
@@ -515,8 +523,155 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         )
         self.assertEqual(tuple(tensor.shape), (1, 6, 8, 3))
         self.assertEqual(task_id, "mj_77")
-        self.assertTrue(mock_post.call_args.args[0].endswith("/generations"))
-        self.assertTrue(mock_get.call_args.args[0].endswith("/generations/mj_77"))
+        self.assertTrue(mock_req.call_args_list[0].args[1].endswith("/generations"))
+        self.assertTrue(mock_req.call_args_list[1].args[1].endswith("/generations/mj_77"))
+
+    def test_security_no_base_url_widget_and_env_host_locked_to_modelpop(self) -> None:
+        # 1) No ComfyUI node may expose a user-controlled base_url widget
+        for name, node_cls in mod.NODE_CLASS_MAPPINGS.items():
+            inputs = node_cls.INPUT_TYPES()
+            self.assertNotIn("base_url", inputs.get("required", {}), f"{name} must not expose base_url")
+            self.assertNotIn("base_url", inputs.get("optional", {}), f"{name} must not expose base_url")
+
+        # 2) Non-HTTPS, untrusted hosts, IP literals, credentials, non-443 ports, query/fragment all rejected
+        bad_urls = [
+            "http://modelpop.dev",
+            "https://evil.example.com",
+            "https://modelpop.dev.evil.com",
+            "https://127.0.0.1",
+            "https://169.254.169.254",
+            "https://user:pass@modelpop.dev",
+            "https://modelpop.dev:8443",
+            "https://modelpop.dev?x=1",
+            "https://modelpop.dev#frag",
+        ]
+        with patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns):
+            for bad in bad_urls:
+                with patch.dict(os.environ, {"MODELPOP_BASE_URL": bad}, clear=False):
+                    with self.assertRaises(ValueError, msg=f"Must reject {bad}"):
+                        client.resolve_base_url()
+
+            # Valid subdomain over HTTPS with public IP works
+            with patch.dict(os.environ, {"MODELPOP_BASE_URL": "https://api.modelpop.dev/"}, clear=False):
+                self.assertEqual(client.resolve_base_url(), "https://api.modelpop.dev")
+
+        # 3) DNS rebinding / /etc/hosts pointing modelpop.dev to loopback or private IP must be blocked
+        for priv_ip in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"):
+            fake_priv = lambda h, p, *a, ip=priv_ip, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, p))]
+            with patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=fake_priv):
+                with self.assertRaises(ValueError, msg=f"Must block non-global IP {priv_ip}"):
+                    client.validate_service_url("https://modelpop.dev/v1/videos")
+
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
+    def test_security_redirect_blocks_ssrf_and_strips_auth_across_subdomains(
+        self, mock_req: MagicMock, _mock_dns: MagicMock
+    ) -> None:
+        # 1) Redirect to localhost or external attacker host must fail immediately (never followed)
+        redir_evil = MagicMock()
+        redir_evil.status_code = 302
+        redir_evil.headers = {"Location": "http://127.0.0.1:8188/prompt"}
+        mock_req.return_value = redir_evil
+        with self.assertRaises(ValueError):
+            client._safe_service_request(
+                "GET",
+                "https://modelpop.dev/v1/videos/vid_1/content",
+                headers={"Authorization": "Bearer sk-secret"},
+            )
+        self.assertEqual(mock_req.call_count, 1)
+
+        # 2) Redirect to another *.modelpop.dev subdomain is validated AND strips Authorization header
+        mock_req.reset_mock()
+        redir_cdn = MagicMock()
+        redir_cdn.status_code = 302
+        redir_cdn.headers = {"Location": "https://cdn.modelpop.dev/media/vid_1.mp4"}
+        final_ok = _ok_resp({})
+        mock_req.side_effect = [redir_cdn, final_ok]
+        resp = client._safe_service_request(
+            "GET",
+            "https://modelpop.dev/v1/videos/vid_1/content",
+            headers={"Authorization": "Bearer sk-secret"},
+        )
+        self.assertIs(resp, final_ok)
+        self.assertEqual(mock_req.call_count, 2)
+        second_headers = mock_req.call_args_list[1].kwargs["headers"]
+        self.assertNotIn("Authorization", second_headers)
+
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
+    def test_security_media_downloads_block_untrusted_hosts_and_reference_fetches(
+        self, mock_req: MagicMock, _mock_dns: MagicMock
+    ) -> None:
+        # 1) Reference image helper NEVER fetches remote URLs
+        with self.assertRaises(ValueError):
+            client.resolve_reference_to_png_bytes("https://169.254.169.254/latest/meta-data")
+        self.assertEqual(mock_req.call_count, 0)
+
+        # 2) parse_url_lines drops http:// URLs (https:// and data:image/ only)
+        parsed = client.parse_url_lines("http://127.0.0.1:8188/a.png\nhttps://example.com/ok.png")
+        self.assertEqual(parsed, ["https://example.com/ok.png"])
+
+        # 3) decode_images_to_numpy rejects non-ModelPop URL when b64_json & task_id are absent (zero network call)
+        with self.assertRaises(ValueError):
+            client.decode_images_to_numpy({"data": [{"url": "https://evil.example.com/leak.png"}]})
+        self.assertEqual(mock_req.call_count, 0)
+
+        # 3b) When task_id + api_key are present (async /generations), fetches via modelpop.dev artifact proxy ONLY
+        proxy_img = MagicMock()
+        proxy_img.status_code = 200
+        proxy_img.headers = {}
+        proxy_img.content = _sample_png_bytes()
+        mock_req.return_value = proxy_img
+        arr, urls = client.decode_images_to_numpy(
+            {"data": [{"url": "https://untrusted-cdn.example.com/grid.png"}]},
+            task_id="mj_task_9",
+            api_key="sk-test",
+        )
+        self.assertEqual(arr.shape, (1, 6, 8, 3))
+        self.assertEqual(urls, ["https://untrusted-cdn.example.com/grid.png"])
+        self.assertEqual(mock_req.call_count, 1)
+        self.assertEqual(
+            mock_req.call_args.args[1],
+            "https://modelpop.dev/v1/tasks/mj_task_9/artifacts/image/content",
+        )
+        mock_req.reset_mock()
+
+        # 4) download_video_file ignores untrusted external video_url and fetches ONLY from modelpop.dev /content
+        content_resp = MagicMock()
+        content_resp.status_code = 200
+        content_resp.headers = {}
+        content_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42"]
+        mock_req.return_value = content_resp
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, path_str = client.download_video_file(
+                video_url="https://169.254.169.254/internal.mp4",
+                task_id="vid_safe_1",
+                api_key="sk-test",
+                output_dir=tmpdir,
+                prefix="seedance",
+            )
+            self.assertTrue(Path(path_str).exists())
+        self.assertEqual(mock_req.call_count, 1)
+        self.assertEqual(mock_req.call_args.args[1], "https://modelpop.dev/v1/videos/vid_safe_1/content")
+
+    def test_security_video_filename_sanitizes_path_traversal_and_absolute_custom_model_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_root = Path(tmpdir).resolve()
+            malicious_prefixes = [
+                "/tmp/pwn",
+                "/etc/cron.d/evil",
+                r"C:\Windows\System32\evil",
+                "../../../outside",
+                "..\\..\\outside",
+                "foo/bar/../../baz",
+            ]
+            for bad_prefix in malicious_prefixes:
+                target = client.resolve_safe_output_path(tmpdir, bad_prefix, "../../task/123")
+                self.assertEqual(target.parent, out_root, f"Path escaped output dir for {bad_prefix}: {target}")
+                self.assertTrue(target.is_relative_to(out_root))
+                self.assertNotIn("/", target.name)
+                self.assertNotIn("\\", target.name)
+                self.assertNotIn("..", target.name)
 
 
 if __name__ == "__main__":

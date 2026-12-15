@@ -8,7 +8,6 @@ from typing import Any
 from urllib.parse import quote
 
 from .modelpop_client import (
-    DEFAULT_BASE_URL,
     build_video_payload,
     comfy_image_to_data_uris,
     comfy_image_to_png_bytes,
@@ -19,6 +18,7 @@ from .modelpop_client import (
     parse_url_lines,
     resolve_base_url,
     resolve_model_id,
+    sanitize_filename_component,
     submit_and_poll_video,
 )
 
@@ -27,7 +27,11 @@ def _default_output_dir() -> str:
     try:
         import folder_paths  # type: ignore
 
-        return folder_paths.get_output_directory()
+        base_output = folder_paths.get_output_directory()
+        if hasattr(folder_paths, "get_save_image_path"):
+            full_output_folder, _, _, _, _ = folder_paths.get_save_image_path("modelpop", base_output)
+            return full_output_folder
+        return base_output
     except ImportError:
         return os.path.join(os.getcwd(), "output")
 
@@ -63,7 +67,6 @@ class ModelPopVideoNode:
                 "reference_image_urls": ("STRING", {"multiline": True, "default": ""}),
                 "api_key": ("STRING", {"default": "", "multiline": False}),
                 "download_to_output": ("BOOLEAN", {"default": True}),
-                "base_url": ("STRING", {"default": DEFAULT_BASE_URL}),
             },
         }
 
@@ -84,16 +87,17 @@ class ModelPopVideoNode:
         reference_image_urls: str = "",
         api_key: str = "",
         download_to_output: bool = True,
-        base_url: str = DEFAULT_BASE_URL,
     ) -> tuple[str, str, str, str]:
         effective_model = resolve_model_id(model, custom_model_id)
 
-        first_uri = (first_frame_url or "").strip()
+        first_candidates = parse_url_lines(first_frame_url, limit=1)
+        first_uri = first_candidates[0] if first_candidates else ""
         if not first_uri and first_frame_image is not None:
             uris = comfy_image_to_data_uris(first_frame_image, max_images=1)
             first_uri = uris[0] if uris else ""
 
-        last_uri = (last_frame_url or "").strip()
+        last_candidates = parse_url_lines(last_frame_url, limit=1)
+        last_uri = last_candidates[0] if last_candidates else ""
         if not last_uri and last_frame_image is not None:
             uris = comfy_image_to_data_uris(last_frame_image, max_images=1)
             last_uri = uris[0] if uris else ""
@@ -118,21 +122,19 @@ class ModelPopVideoNode:
         video_url, task_id, raw = submit_and_poll_video(
             api_key=api_key,
             payload=payload,
-            base_url=base_url,
         )
 
         local_path = ""
         final_url = video_url or (
-            f"{resolve_base_url(base_url)}/v1/videos/{quote(task_id, safe='')}/content" if task_id else ""
+            f"{resolve_base_url()}/v1/videos/{quote(task_id, safe='')}/content" if task_id else ""
         )
         if download_to_output and (video_url or task_id):
             final_url, local_path = download_video_file(
                 video_url=video_url,
                 task_id=task_id,
                 api_key=api_key,
-                base_url=base_url,
                 output_dir=_default_output_dir(),
-                prefix=effective_model.lower().replace(".", "_").replace("-", "_"),
+                prefix=sanitize_filename_component(effective_model.lower(), "modelpop_video"),
             )
 
         return final_url, local_path, task_id, json.dumps(raw)
@@ -162,7 +164,6 @@ class ModelPopImageNode:
                 "reference_image_urls": ("STRING", {"multiline": True, "default": ""}),
                 "aspect_ratio": (["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], {"default": "auto"}),
                 "api_key": ("STRING", {"default": "", "multiline": False}),
-                "base_url": ("STRING", {"default": DEFAULT_BASE_URL}),
             },
         }
 
@@ -177,7 +178,6 @@ class ModelPopImageNode:
         reference_image_urls: str = "",
         aspect_ratio: str = "auto",
         api_key: str = "",
-        base_url: str = DEFAULT_BASE_URL,
     ) -> tuple[Any, str, str]:
         effective_model = resolve_model_id(model, custom_model_id)
         refs = parse_url_lines(reference_image_urls, limit=14)
@@ -197,7 +197,6 @@ class ModelPopImageNode:
             n=n,
             reference_images=refs,
             reference_image_bytes=bin_imgs,
-            base_url=base_url,
         )
         return tensor, json.dumps(urls), json.dumps(raw)
 
@@ -230,7 +229,6 @@ class ModelPopMidjourneyNode:
                 "custom_model_id": ("STRING", {"default": "", "multiline": False}),
                 "reference_image_url": ("STRING", {"default": "", "multiline": False}),
                 "api_key": ("STRING", {"default": "", "multiline": False}),
-                "base_url": ("STRING", {"default": DEFAULT_BASE_URL}),
             },
         }
 
@@ -243,7 +241,6 @@ class ModelPopMidjourneyNode:
         custom_model_id: str = "",
         reference_image_url: str = "",
         api_key: str = "",
-        base_url: str = DEFAULT_BASE_URL,
     ) -> tuple[Any, str, str, str]:
         effective_model = resolve_model_id(model, custom_model_id)
         final_prompt = (prompt or "").strip()
@@ -262,7 +259,6 @@ class ModelPopMidjourneyNode:
             aspect_ratio="auto",
             n=1,
             reference_images=refs,
-            base_url=base_url,
         )
         return tensor, json.dumps(urls), task_id, json.dumps(raw)
 
@@ -283,7 +279,6 @@ class ModelPopListModelsNode:
             },
             "optional": {
                 "search_query": ("STRING", {"default": "", "multiline": False}),
-                "base_url": ("STRING", {"default": DEFAULT_BASE_URL}),
             },
         }
 
@@ -291,11 +286,10 @@ class ModelPopListModelsNode:
         self,
         modality: str = "all",
         search_query: str = "",
-        base_url: str = DEFAULT_BASE_URL,
     ) -> tuple[str, str]:
         from .modelpop_client import _classify_model_modality
 
-        rows = fetch_live_catalog(base_url=base_url, timeout=15.0)
+        rows = fetch_live_catalog(timeout=15.0)
         q = (search_query or "").strip().lower()
         filtered = []
         for row in rows:

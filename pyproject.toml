@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-modelpop"
 description = "Official ComfyUI nodes for ModelPop AI: pay-as-you-go Seedance 2.5 (Flash & Native 4K), MiniMax-H3 (9 free ref images), GPT Image 2.6, Nano Banana Pro/2.1, Midjourney V8.2/V7 (no Discord), Wan 3.0, HappyWan & Grok Video 1.5 with no charge for failed generations."
-version = "1.0.0"
+version = "1.0.1"
 license = { file = "LICENSE" }
 dependencies = [
   "requests>=2.31.0",

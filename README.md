@@ -6,7 +6,7 @@ Run **every live ModelPop AI Video & Image model** inside **ComfyUI** behind **o
 - **Native ComfyUI `IMAGE` Wiring & Public URL Guidance:**
   - **Image Editing (`ModelPop Image & Edit`):** Connect `LoadImage` or any ComfyUI `IMAGE` node directly to `reference_image` — uploaded natively as binary PNG multipart to `POST /v1/images/edits` (no base64 bloat).
   - **Image-to-Video (`ModelPop Video`):** Passing **public `https://` URLs** in `first_frame_url` / `last_frame_url` / `reference_image_urls` is recommended so requests hit the fastest primary routes across every video model (**required** for `happywan`). Wired ComfyUI `IMAGE` tensors work for routes supporting inline base64 data URIs.
-- **Unified `/v1/videos` + `/content` Fallback:** Automatic polling across every video family plus authenticated `GET /v1/videos/{task_id}/content` MP4 fallback downloads.
+- **Unified `/v1/videos` + `/content` Downloads & SSRF/Path Hardening:** API traffic and media downloads are restricted strictly to `https://modelpop.dev` (`*.modelpop.dev`) via the operator's environment (`MODELPOP_BASE_URL`), validating every redirect hop and never fetching arbitrary user URLs from the ComfyUI server; downloaded video paths are sanitized and locked inside ComfyUI's output directory.
 - **Live Pricing & 30-Day `$0` Failure Refund Proof:** [modelpop.dev/pricing](https://modelpop.dev/pricing) · [modelpop.dev/api/public/reliability](https://modelpop.dev/api/public/reliability)
 
 ---
