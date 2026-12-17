@@ -15,8 +15,8 @@ Run **every live ModelPop AI Video & Image model** inside **ComfyUI** behind **o
 
 | Node | Capabilities | Highlights (Live ModelPop USD Pricing) |
 | :--- | :--- | :--- |
-| **ModelPop Video (Unified)** | Dynamically lists all live video models + `custom_model_id`, `IMAGE` wires (`first_frame` / `last_frame` / `reference_images`), `duration` `-1..45s` (`-1` smart auto on HappyWan / Wan 3.0 / Seedance), unified `POST /v1/videos` + `/content` fallback | `MiniMax-H3` `$0.037–$0.061/s` (up to 9 free ref imgs) · `seedance-2.5-flash` `~$0.119/s` · `seedance-2.5-cn` `~$0.156/s` & **`~$0.62/s` native 4K** · `grok-imagine-video-1.5` `$0.029–$0.049/s` (`480p/720p` refs) · `wan3.0-video` `$0.058/s` · `happywan` `$0.028–$0.112/s` (`2–45s` or `-1` auto) |
-| **ModelPop Image & Edit** | Dynamically lists all live image models + `custom_model_id`, text-to-image + wired ComfyUI `IMAGE` & URL editing (`1K`/`1.5K`/`2K`/`4K`, exact Seedream `WxH` sizing & `n=1` guard) | `gpt-image-2.6-flare` `$0.009` (1K/2K) · `sunburst` `$0.012` · `nano-banana-2.1` `$0.018` · `nano-banana-pro` `$0.024–$0.0295` · `nano-banana-3` `$0.019/$0.024` · `Seedream5.5` `$0.017` (≤1.5K) / `$0.029` (2K) |
+| **ModelPop Video (Unified)** | Dynamically lists all live video models + `custom_model_id`, `IMAGE` wires (`first_frame` / `last_frame` / `reference_images`), `duration` `-1..45s` (`-1` smart auto on HappyWan / Wan 3.0 / Seedance), unified `POST /v1/videos` + `/content` fallback | `magi-2` `$0.072/s` (`1080P` native audio, `4–30s`) · `MiniMax-H3` `$0.037–$0.061/s` (`4–30s`, up to 9 free ref imgs) · `seedance-2.5-flash` `~$0.119/s` · `seedance-2.5-cn` `~$0.156/s` & **`~$0.62/s` native 4K** · `grok-imagine-video-1.5` `$0.029–$0.049/s` (`480p/720p` refs) · `wan3.0-video` `$0.058/s` · `happywan` `$0.028–$0.112/s` (`2–45s` or `-1` auto) |
+| **ModelPop Image & Edit** | Dynamically lists all live image models + `custom_model_id`, text-to-image + wired ComfyUI `IMAGE` & URL editing (`1K`/`1.5K`/`2K`/`4K`, exact Seedream `WxH` sizing & `n=1` guard) | `gpt-image-2.6-flare` `$0.011` (1K/2K) · `$0.015` (4K) · `sunburst` `$0.012` · `nano-banana-2.1` `$0.018` · `nano-banana-pro` `$0.024–$0.0295` · `nano-banana-3` `$0.019/$0.024` · `Seedream5.5` `$0.017` (≤1.5K) / `$0.029` (2K; 1K–2K only) |
 | **ModelPop Midjourney REST** | Sync V8.2 (`--hd` native 2K), V7 (1K, pre-flight guards unsupported `--hd`/`--cref`/`--stop` at `$0`), and async 4-image grid (`POST /generations` + auto-poll) — zero Discord bots | Async `midjourney-imagine` `$0.045/grid` · Sync `midjourney-imagine-v8.2` `$0.18/call` (1K) / `$0.224/call` (`--hd` 2K) |
 | **ModelPop Live Catalog** | Zero-auth live `GET /api/pricing` lookup (`all` / `video` / `image` / `midjourney` / `text`) | Discover new model IDs & live pricing expressions directly on canvas |
 
@@ -40,7 +40,7 @@ Set `MODELPOP_API_KEY="sk-your-key"` in your environment (or paste it into the o
 
 - [Cheapest AI Video Generation API (2026) — Seedance 2.5, MiniMax-H3, Wan 3.0 & Grok 1.5](https://modelpop.dev/blog/cheapest-ai-video-generation-api-2026)
 - [MiniMax-H3 & H3-Max Video API Guide ($0.037–$0.061/s, 9 Free Reference Images)](https://modelpop.dev/blog/how-to-use-minimax-h3-api)
-- [GPT Image 2.6 API Guide (Flare $0.009 & Sunburst $0.012)](https://modelpop.dev/blog/how-to-use-gpt-image-2-6-api)
+- [GPT Image 2.6 API Guide (Flare $0.011 & Sunburst $0.012)](https://modelpop.dev/blog/how-to-use-gpt-image-2-6-api)
 - [Midjourney V8.2 vs V7 REST API Without Discord (2026)](https://modelpop.dev/blog/midjourney-v8-2-vs-v7-rest-api-without-discord-2026)
 - [Daily Open-Source Multimodal API Pricing Tracker (GitHub & Hugging Face)](https://github.com/modelpop-ai/benchmarks)
 - [Official Agent Skills for Claude Code, Cursor & Codex (`npx skills add modelpop-ai/skills`)](https://github.com/modelpop-ai/skills)
