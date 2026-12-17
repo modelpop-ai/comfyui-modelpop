@@ -47,6 +47,7 @@ DEFAULT_IMAGE_MODELS = [
 ]
 
 DEFAULT_VIDEO_MODELS = [
+    "magi-2",
     "seedance-2.5-flash",
     "seedance-2.5-flash-cn",
     "seedance-2.5-cn",
@@ -360,7 +361,7 @@ def _classify_model_modality(row: dict[str, Any]) -> str:
     if "midjourney" in name:
         return "midjourney"
     if any("video" in ep for ep in endpoints) or any(
-        tok in name for tok in ("seedance", "artsdance", "minimax-h3", "happywan", "wan3", "wan-3", "video", "sora", "veo")
+        tok in name for tok in ("magi-2", "magi", "seedance", "artsdance", "minimax-h3", "happywan", "wan3", "wan-3", "video", "sora", "veo")
     ):
         return "video"
     if any("image" in ep for ep in endpoints) or any(
@@ -412,6 +413,8 @@ def get_dynamic_model_choices(kind: str) -> list[str]:
 
 def default_video_resolution(model: str) -> str:
     lower = (model or "").strip().lower()
+    if lower == "magi-2" or lower.startswith("magi-"):
+        return "1080P"
     if "minimax-h3" in lower:
         return "768P"
     if lower == "happywan" or _WAN_RE.search(lower):
@@ -531,6 +534,7 @@ def build_video_payload(
         raise ValueError("Both 'model' and 'prompt' are required.")
 
     lower = clean_model.lower()
+    is_magi = lower == "magi-2" or lower.startswith("magi-")
     is_seedance = "seedance" in lower or "artsdance" in lower
     is_happywan = "happywan" in lower
     is_minimax_h3 = "minimax-h3" in lower
@@ -553,6 +557,36 @@ def build_video_payload(
         "model": clean_model,
         "prompt": clean_prompt,
     }
+
+    if is_magi:
+        dur = int(duration)
+        if dur < 4 or dur > 30:
+            raise ValueError(
+                f"Sand AI Magi-2 ({clean_model}) requires an integer duration between 4 and 30 seconds "
+                f"(got {dur}; duration=-1 smart auto is not supported by magi-2)."
+            )
+        for candidate in [img_url, last_url, *refs]:
+            if candidate.startswith("data:"):
+                raise ValueError(
+                    "Sand AI Magi-2 (magi-2) requires public https:// image URLs (inline ComfyUI IMAGE base64 "
+                    "data URIs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
+                )
+        body["duration"] = dur
+        body["seconds"] = str(dur)
+        body["resolution"] = "1080P"
+        if ratio and ratio.lower() != "adaptive":
+            body["ratio"] = ratio
+        body["generate_audio"] = bool(generate_audio)
+        magi_images: list[dict[str, str]] = []
+        if img_url:
+            magi_images.append({"url": img_url, "role": "first_frame"})
+        if last_url and len(magi_images) < 10:
+            magi_images.append({"url": last_url, "role": "last_frame"})
+        for u in refs[: max(0, 10 - len(magi_images))]:
+            magi_images.append({"url": u, "role": "reference_image"})
+        if magi_images:
+            body["images"] = magi_images
+        return body
 
     if is_seedance:
         if duration > 0 or duration == -1:

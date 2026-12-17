@@ -284,6 +284,45 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 first_frame="data:image/png;base64,AAAA",
             )
 
+    def test_magi2_native_audio_1080p_and_guards(self) -> None:
+        self.assertEqual(client._classify_model_modality({"model_name": "magi-2"}), "video")
+        self.assertEqual(client.default_video_resolution("magi-2"), "1080P")
+        payload = client.build_video_payload(
+            model="magi-2",
+            prompt="rainy tokyo ramen chef",
+            duration=6,
+            resolution="auto",
+            aspect_ratio="16:9",
+            generate_audio=True,
+            first_frame="https://example.com/start.png",
+            last_frame="https://example.com/end.png",
+            reference_images=["https://example.com/ref1.png"],
+        )
+        self.assertEqual(payload["model"], "magi-2")
+        self.assertEqual(payload["duration"], 6)
+        self.assertEqual(payload["seconds"], "6")
+        self.assertEqual(payload["resolution"], "1080P")
+        self.assertEqual(payload["ratio"], "16:9")
+        self.assertTrue(payload["generate_audio"])
+        self.assertEqual(
+            payload["images"],
+            [
+                {"url": "https://example.com/start.png", "role": "first_frame"},
+                {"url": "https://example.com/end.png", "role": "last_frame"},
+                {"url": "https://example.com/ref1.png", "role": "reference_image"},
+            ],
+        )
+        for bad_dur in (-1, 3, 31):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="magi-2", prompt="test", duration=bad_dur)
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="magi-2",
+                prompt="test",
+                duration=6,
+                first_frame="data:image/png;base64,AAAA",
+            )
+
     def test_minimax_h3_no_duplicate_first_frame_and_total_9_cap(self) -> None:
         refs = [f"https://example.com/ref-{i}.png" for i in range(9)]
         payload = client.build_video_payload(
