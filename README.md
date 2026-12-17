@@ -1,6 +1,6 @@
 # ModelPop AI — Official ComfyUI Custom Nodes (`comfyui-modelpop`)
 
-Run **every live ModelPop AI Video & Image model** inside **ComfyUI** behind **one pay-as-you-go API key** (`$5` minimum prepaid USD, `$0/month` subscription, `0%` top-up fee, **no charge for failed generations**).
+Run **every live ModelPop AI Video & Image model** inside **ComfyUI** behind **one pay-as-you-go API key** (`$5` minimum prepaid USD via Card, Apple Pay, Google Pay, or Alipay · `$0/month` subscription, `0%` top-up fee, **no charge for failed generations**, and native **`Idempotency-Key`** 24h retry protection on media POSTs).
 
 - **Live Dynamic Catalog:** Nodes automatically fetch newly added models from `https://modelpop.dev/api/pricing` and include a **`custom_model_id`** override input — so Day-1 launches (such as future Seedance / Wan / MiniMax releases) work immediately without waiting for a plugin update.
 - **Native ComfyUI `IMAGE` Wiring & Public URL Guidance:**
@@ -43,6 +43,9 @@ Set `MODELPOP_API_KEY="sk-your-key"` in your environment (or paste it into the o
 - [GPT Image 2.6 API Guide (Flare $0.009 & Sunburst $0.012)](https://modelpop.dev/blog/how-to-use-gpt-image-2-6-api)
 - [Midjourney V8.2 vs V7 REST API Without Discord (2026)](https://modelpop.dev/blog/midjourney-v8-2-vs-v7-rest-api-without-discord-2026)
 - [Daily Open-Source Multimodal API Pricing Tracker (GitHub & Hugging Face)](https://github.com/modelpop-ai/benchmarks)
+- [Official Agent Skills for Claude Code, Cursor & Codex (`npx skills add modelpop-ai/skills`)](https://github.com/modelpop-ai/skills)
+- [Official Hosted Remote HTTP MCP (`https://modelpop.dev/mcp`) & Local MCP Server](https://github.com/modelpop-ai/modelpop-mcp-server)
+- [Official n8n Community Node (`n8n-nodes-modelpop`)](https://github.com/modelpop-ai/n8n-nodes-modelpop)
 
 ## License
 
