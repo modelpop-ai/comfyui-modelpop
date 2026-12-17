@@ -312,16 +312,17 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 {"url": "https://example.com/ref1.png", "role": "reference_image"},
             ],
         )
-        for bad_dur in (-1, 3, 31):
+        for bad_dur in (-1, 3, 31, 5.5):
             with self.assertRaises(ValueError):
-                client.build_video_payload(model="magi-2", prompt="test", duration=bad_dur)
-        with self.assertRaises(ValueError):
-            client.build_video_payload(
-                model="magi-2",
-                prompt="test",
-                duration=6,
-                first_frame="data:image/png;base64,AAAA",
-            )
+                client.build_video_payload(model="magi-2", prompt="test", duration=bad_dur)  # type: ignore[arg-type]
+        for bad_url in ("data:image/png;base64,AAAA", "DATA:image/png;base64,AAAA", "http://example.com/start.png"):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(
+                    model="magi-2",
+                    prompt="test",
+                    duration=6,
+                    first_frame=bad_url,
+                )
 
     def test_minimax_h3_no_duplicate_first_frame_and_total_9_cap(self) -> None:
         refs = [f"https://example.com/ref-{i}.png" for i in range(9)]

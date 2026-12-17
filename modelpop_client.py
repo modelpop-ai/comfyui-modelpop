@@ -559,17 +559,17 @@ def build_video_payload(
     }
 
     if is_magi:
-        dur = int(duration)
-        if dur < 4 or dur > 30:
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 30:
             raise ValueError(
                 f"Sand AI Magi-2 ({clean_model}) requires an integer duration between 4 and 30 seconds "
-                f"(got {dur}; duration=-1 smart auto is not supported by magi-2)."
+                f"(got {duration!r}; fractional durations and duration=-1 smart auto are not supported by magi-2)."
             )
+        dur = duration
         for candidate in [img_url, last_url, *refs]:
-            if candidate.startswith("data:"):
+            if candidate and not candidate.lower().startswith("https://"):
                 raise ValueError(
                     "Sand AI Magi-2 (magi-2) requires public https:// image URLs (inline ComfyUI IMAGE base64 "
-                    "data URIs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
+                    "data URIs and non-HTTPS URLs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
                 )
         body["duration"] = dur
         body["seconds"] = str(dur)
