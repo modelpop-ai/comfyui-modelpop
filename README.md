@@ -36,6 +36,15 @@ Set `MODELPOP_API_KEY="sk-your-key"` in your environment (or paste it into the o
 
 ---
 
+## Ready-to-Drag ComfyUI Workflows
+
+Drag either JSON from [`workflows/`](./workflows/README.md) straight onto your ComfyUI canvas:
+
+- **[`workflows/nano_banana_3_to_minimax_h3_i2v.json`](./workflows/nano_banana_3_to_minimax_h3_i2v.json)** — Wired `Nano Banana 3` (2K `$0.019`) → `SaveImage` + `MiniMax-H3` (1080P 6s `$0.294`) = **`$0.313` total** using native ComfyUI `IMAGE` tensor wiring.
+- **[`workflows/magi_2_1080p_stereo_audio.json`](./workflows/magi_2_1080p_stereo_audio.json)** — One-node Sand AI `magi-2` (`1080P` native stereo audio, 6s = **`$0.432`** at `$0.072/s`, `4–30s` integer; optional public `https://` `first_frame_url` / `reference_image_urls`).
+
+---
+
 ## Audited Pricing & Engineering Guides
 
 - [Cheapest AI Video Generation API (2026) — Seedance 2.5, MiniMax-H3, Wan 3.0 & Grok 1.5](https://modelpop.dev/blog/cheapest-ai-video-generation-api-2026)
