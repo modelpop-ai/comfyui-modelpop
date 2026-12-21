@@ -15,6 +15,7 @@ from .modelpop_client import (
     fetch_live_catalog,
     generate_images,
     get_dynamic_model_choices,
+    parse_https_url_lines,
     parse_url_lines,
     resolve_base_url,
     resolve_model_id,
@@ -67,6 +68,10 @@ class ModelPopVideoNode:
                 "reference_image_urls": ("STRING", {"multiline": True, "default": ""}),
                 "api_key": ("STRING", {"default": "", "multiline": False}),
                 "download_to_output": ("BOOLEAN", {"default": True}),
+                # Appended strictly after existing optional widgets to preserve positional widgets_values in saved JSONs
+                "reference_video_urls": ("STRING", {"multiline": True, "default": ""}),
+                "reference_audio_urls": ("STRING", {"multiline": True, "default": ""}),
+                "timeout_seconds": ("INT", {"default": 0, "min": 0, "max": 3600}),
             },
         }
 
@@ -87,6 +92,9 @@ class ModelPopVideoNode:
         reference_image_urls: str = "",
         api_key: str = "",
         download_to_output: bool = True,
+        reference_video_urls: str = "",
+        reference_audio_urls: str = "",
+        timeout_seconds: int = 0,
     ) -> tuple[str, str, str, str]:
         effective_model = resolve_model_id(model, custom_model_id)
 
@@ -102,10 +110,13 @@ class ModelPopVideoNode:
             uris = comfy_image_to_data_uris(last_frame_image, max_images=1)
             last_uri = uris[0] if uris else ""
 
-        refs = parse_url_lines(reference_image_urls, limit=14)
-        remaining_slots = 14 - len(refs)
-        if reference_images is not None and remaining_slots > 0:
-            refs.extend(comfy_image_to_data_uris(reference_images, max_images=remaining_slots))
+        refs = parse_url_lines(reference_image_urls, limit=50)
+        remaining_tensor_slots = max(0, 14 - len(refs))
+        if reference_images is not None and remaining_tensor_slots > 0:
+            refs.extend(comfy_image_to_data_uris(reference_images, max_images=remaining_tensor_slots))
+
+        ref_videos = parse_https_url_lines(reference_video_urls, limit=15)
+        ref_audios = parse_https_url_lines(reference_audio_urls, limit=15)
 
         payload = build_video_payload(
             model=effective_model,
@@ -117,11 +128,14 @@ class ModelPopVideoNode:
             first_frame=first_uri,
             last_frame=last_uri,
             reference_images=refs,
+            reference_videos=ref_videos,
+            reference_audios=ref_audios,
         )
 
         video_url, task_id, raw = submit_and_poll_video(
             api_key=api_key,
             payload=payload,
+            timeout=timeout_seconds if timeout_seconds and int(timeout_seconds) > 0 else None,
         )
 
         local_path = ""

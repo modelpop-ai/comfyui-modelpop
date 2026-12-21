@@ -1,0 +1,96 @@
+{
+  "id": "b7b0e8d4-2026-4c12-9a18-100000000003",
+  "revision": 0,
+  "last_node_id": 1,
+  "last_link_id": 0,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "ModelPopVideoNode",
+      "pos": [120, 120],
+      "size": [500, 520],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "first_frame_image",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "last_frame_image",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "reference_images",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video_url",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 0
+        },
+        {
+          "name": "local_video_path",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        },
+        {
+          "name": "task_id",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 2
+        },
+        {
+          "name": "metadata_json",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 3
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ModelPopVideoNode"
+      },
+      "widgets_values": [
+        "seedance-2.6",
+        "Slow 35mm cinema dolly across a rain-washed glass greenhouse at dawn as golden sunlight breaks through mist onto dark volcanic stone and botanical orchids, natural camera bokeh, crisp 4K detail. Native stereo audio: gentle rain tapping glass panels and distant morning wind.",
+        "4k",
+        5,
+        "16:9",
+        true,
+        "",
+        "",
+        "",
+        "",
+        "",
+        true,
+        "",
+        "",
+        0
+      ]
+    }
+  ],
+  "links": [],
+  "groups": [
+    {
+      "title": "ModelPop AI: Seedance 2.6 Native 4K ($0.719/s = $3.595/5s, -29% vs BytePlus; 5-15m async queue; optional https:// Omni-Ref URLs)",
+      "bounding": [80, 50, 580, 620],
+      "color": "#3f6a8a"
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1.0,
+      "offset": [0, 0]
+    }
+  },
+  "version": 0.4
+}

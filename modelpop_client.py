@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
@@ -20,12 +21,20 @@ from PIL import Image
 
 DEFAULT_BASE_URL = "https://modelpop.dev"
 ALLOWED_SERVICE_DOMAIN = "modelpop.dev"
-CLIENT_VERSION = "1.0.1"
+CLIENT_VERSION = "1.0.2"
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 5
 
 SUCCESS_STATUSES = frozenset({"completed", "succeeded", "success", "done"})
 FAILURE_STATUSES = frozenset({"failed", "fail", "failure", "error", "expired", "cancelled", "canceled"})
+TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+ASYNC_QUEUE_VIDEO_MODELS = frozenset(
+    {
+        "seedance-2.6",
+        "seedance-2.6-flash",
+        "kling-4.5-preview",
+    }
+)
 
 ASYNC_MIDJOURNEY_MODELS = frozenset(
     {
@@ -47,6 +56,9 @@ DEFAULT_IMAGE_MODELS = [
 ]
 
 DEFAULT_VIDEO_MODELS = [
+    "seedance-2.6",
+    "seedance-2.6-flash",
+    "kling-4.5-preview",
     "magi-2",
     "seedance-2.5-flash",
     "seedance-2.5-flash-cn",
@@ -361,7 +373,7 @@ def _classify_model_modality(row: dict[str, Any]) -> str:
     if "midjourney" in name:
         return "midjourney"
     if any("video" in ep for ep in endpoints) or any(
-        tok in name for tok in ("magi-2", "magi", "seedance", "artsdance", "minimax-h3", "happywan", "wan3", "wan-3", "video", "sora", "veo")
+        tok in name for tok in ("kling", "magi-2", "magi", "seedance", "artsdance", "minimax-h3", "happywan", "wan3", "wan-3", "video", "sora", "veo")
     ):
         return "video"
     if any("image" in ep for ep in endpoints) or any(
@@ -413,6 +425,8 @@ def get_dynamic_model_choices(kind: str) -> list[str]:
 
 def default_video_resolution(model: str) -> str:
     lower = (model or "").strip().lower()
+    if "kling-4.5" in lower or "kling4.5" in lower:
+        return "1080P"
     if lower == "magi-2" or lower.startswith("magi-"):
         return "1080P"
     if "minimax-h3" in lower:
@@ -420,6 +434,22 @@ def default_video_resolution(model: str) -> str:
     if lower == "happywan" or _WAN_RE.search(lower):
         return "720P"
     return "720p"
+
+
+def default_video_timeout(model: str) -> int:
+    """Return production-aligned poll timeout: 1260s (21 min) for async render queues, 600s otherwise."""
+    lower = (model or "").strip().lower()
+    if lower in ASYNC_QUEUE_VIDEO_MODELS or "kling-4.5" in lower or "kling4.5" in lower:
+        return 1260
+    return 600
+
+
+def default_video_poll_interval(model: str) -> int:
+    """Return recommended poll interval: 12s for 5-15 min async render queues, 5s otherwise."""
+    lower = (model or "").strip().lower()
+    if lower in ASYNC_QUEUE_VIDEO_MODELS or "kling-4.5" in lower or "kling4.5" in lower:
+        return 12
+    return 5
 
 
 def resolve_seedream_size(resolution: str = "2K", aspect_ratio: str = "auto") -> str:
@@ -515,6 +545,31 @@ def parse_url_lines(raw: str, limit: int = 14) -> list[str]:
     return out
 
 
+def parse_https_url_lines(raw: str, limit: int = 10) -> list[str]:
+    """Parse deduplicated public https:// URLs (never accepts http:// or inline data: URIs)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in (raw or "").splitlines():
+        item = line.strip()
+        if item.lower().startswith("https://") and item not in seen:
+            seen.add(item)
+            out.append(item)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _dedupe_urls(items: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        clean = str(raw or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
 def build_video_payload(
     *,
     model: str,
@@ -526,6 +581,8 @@ def build_video_payload(
     first_frame: str = "",
     last_frame: str = "",
     reference_images: list[str] | None = None,
+    reference_videos: list[str] | None = None,
+    reference_audios: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build exact per-family POST /v1/videos payload matching live ModelPop API schemas."""
     clean_model = (model or "").strip()
@@ -534,8 +591,10 @@ def build_video_payload(
         raise ValueError("Both 'model' and 'prompt' are required.")
 
     lower = clean_model.lower()
+    is_seedance26 = lower in ("seedance-2.6", "seedance-2.6-flash")
+    is_kling45 = "kling-4.5" in lower or "kling4.5" in lower
     is_magi = lower == "magi-2" or lower.startswith("magi-")
-    is_seedance = "seedance" in lower or "artsdance" in lower
+    is_seedance = (not is_seedance26) and ("seedance" in lower or "artsdance" in lower)
     is_happywan = "happywan" in lower
     is_minimax_h3 = "minimax-h3" in lower
     is_wan3 = bool(_WAN_RE.search(lower))
@@ -552,11 +611,120 @@ def build_video_payload(
     img_url = (first_frame or "").strip()
     last_url = (last_frame or "").strip()
     refs = [str(u).strip() for u in (reference_images or []) if str(u).strip()]
+    vids = _dedupe_urls(list(reference_videos or []))
+    auds = _dedupe_urls(list(reference_audios or []))
 
     body: dict[str, Any] = {
         "model": clean_model,
         "prompt": clean_prompt,
     }
+
+    if is_seedance26:
+        is_flash = lower == "seedance-2.6-flash"
+        max_imgs = 10 if is_flash else 30
+        max_vids = 5 if is_flash else 10
+        max_auds = 5 if is_flash else 10
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 30:
+            raise ValueError(
+                f"{clean_model} requires an integer duration between 4 and 30 seconds "
+                f"(got {duration!r}; auto/-1 is not supported)."
+            )
+        if generate_audio is False:
+            raise ValueError(
+                f"{clean_model} always generates native 44.1kHz stereo audio (generate_audio=false is not supported)."
+            )
+        norm_res = res.lower()
+        allowed_res = ("720p", "1080p") if is_flash else ("720p", "1080p", "4k")
+        if norm_res not in allowed_res:
+            raise ValueError(
+                f"{clean_model} supports {'/'.join(allowed_res)} only (got {res!r}; rejected at $0)."
+            )
+        if last_url and not img_url:
+            raise ValueError(f"{clean_model} requires first_frame whenever last_frame is provided.")
+        if last_url and (refs or vids):
+            raise ValueError(
+                f"{clean_model} does not allow mixing first_frame/last_frame with reference_images or reference_videos."
+            )
+        for candidate in [img_url, last_url, *refs, *vids, *auds]:
+            if candidate and not candidate.lower().startswith("https://"):
+                raise ValueError(
+                    f"{clean_model} requires public https:// media URLs (inline ComfyUI IMAGE base64 data URIs "
+                    "and non-HTTPS URLs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
+                )
+        if len(vids) > max_vids:
+            raise ValueError(f"{clean_model} supports at most {max_vids} reference videos (got {len(vids)}).")
+        if len(auds) > max_auds:
+            raise ValueError(f"{clean_model} supports at most {max_auds} reference audios (got {len(auds)}).")
+        body["duration"] = duration
+        body["seconds"] = str(duration)
+        body["resolution"] = norm_res
+        if ratio:
+            body["aspect_ratio"] = ratio
+        if last_url:
+            body["first_frame"] = img_url
+            body["last_frame"] = last_url
+        elif img_url or refs:
+            all_imgs = _dedupe_urls([img_url, *refs])
+            if len(all_imgs) > max_imgs:
+                raise ValueError(f"{clean_model} supports at most {max_imgs} reference images (got {len(all_imgs)}).")
+            body["images"] = all_imgs
+        if vids:
+            body["videos"] = vids
+        if auds:
+            body["audios"] = auds
+        return body
+
+    if is_kling45:
+        if len(clean_prompt) > 2500:
+            raise ValueError(
+                f"Kling 4.5 Preview ({clean_model}) prompt must be at most 2500 characters (got {len(clean_prompt)})."
+            )
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 45:
+            raise ValueError(
+                f"Kling 4.5 Preview ({clean_model}) requires an integer duration between 4 and 45 seconds (got {duration!r})."
+            )
+        if generate_audio is False:
+            raise ValueError(
+                "Kling 4.5 Preview always generates native 44.1kHz stereo audio (generate_audio=false is not supported)."
+            )
+        if vids or auds:
+            raise ValueError(
+                "Kling 4.5 Preview supports text, start frame, and start/end frame images only "
+                "(reference audio/video is not supported)."
+            )
+        if res.upper() != "1080P":
+            raise ValueError(
+                f"Kling 4.5 Preview ({clean_model}) supports 1080P resolution only (got {res!r}; rejected at $0)."
+            )
+        if last_url and not img_url:
+            raise ValueError("Kling 4.5 Preview requires start_image_url (first_frame) whenever last_frame is provided.")
+        for candidate in [img_url, last_url, *refs]:
+            if candidate and not candidate.lower().startswith("https://"):
+                raise ValueError(
+                    "Kling 4.5 Preview requires public https:// image URLs (inline ComfyUI IMAGE base64 data URIs "
+                    "and non-HTTPS URLs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
+                )
+        start_img = img_url
+        end_img = last_url
+        for u in refs:
+            if u == start_img or u == end_img:
+                continue
+            if not start_img:
+                start_img = u
+            elif not end_img:
+                end_img = u
+            else:
+                raise ValueError("Kling 4.5 Preview supports at most 2 images (start frame + end frame).")
+        body["duration"] = duration
+        body["seconds"] = str(duration)
+        body["resolution"] = "1080P"
+        if ratio and ratio.lower() != "adaptive":
+            body["aspect_ratio"] = ratio
+        if start_img:
+            body["start_image_url"] = start_img
+        if end_img:
+            body["end_image_url"] = end_img
+        return body
 
     if is_magi:
         if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 30:
@@ -565,12 +733,16 @@ def build_video_payload(
                 f"(got {duration!r}; fractional durations and duration=-1 smart auto are not supported by magi-2)."
             )
         dur = duration
-        for candidate in [img_url, last_url, *refs]:
+        for candidate in [img_url, last_url, *refs, *vids, *auds]:
             if candidate and not candidate.lower().startswith("https://"):
                 raise ValueError(
-                    "Sand AI Magi-2 (magi-2) requires public https:// image URLs (inline ComfyUI IMAGE base64 "
+                    "Sand AI Magi-2 (magi-2) requires public https:// media URLs (inline ComfyUI IMAGE base64 "
                     "data URIs and non-HTTPS URLs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
                 )
+        if len(vids) > 5:
+            raise ValueError(f"Sand AI Magi-2 (magi-2) supports at most 5 reference videos (got {len(vids)}).")
+        if len(auds) > 5:
+            raise ValueError(f"Sand AI Magi-2 (magi-2) supports at most 5 reference audios (got {len(auds)}).")
         body["duration"] = dur
         body["seconds"] = str(dur)
         body["resolution"] = "1080P"
@@ -586,6 +758,10 @@ def build_video_payload(
             magi_images.append({"url": u, "role": "reference_image"})
         if magi_images:
             body["images"] = magi_images
+        if vids:
+            body["videos"] = vids
+        if auds:
+            body["audios"] = auds
         return body
 
     if is_seedance:
@@ -1058,6 +1234,7 @@ def generate_images(
     )
     root = resolve_base_url()
     req_timeout = 600 if "midjourney" in lower else 180
+    idem_key = f"comfyui-img-{uuid.uuid4().hex}"
 
     if use_multipart:
         form_data = {k: str(v) for k, v in payload.items()}
@@ -1066,19 +1243,23 @@ def generate_images(
             all_pngs.append(resolve_reference_to_png_bytes(ref))
         field_name = "image[]" if len(all_pngs) > 1 and not is_seedream else "image"
         files = [(field_name, (f"reference_{idx + 1}.png", content, "image/png")) for idx, content in enumerate(all_pngs)]
+        post_headers = build_headers(api_key, json_body=False)
+        post_headers["Idempotency-Key"] = idem_key
         resp = _safe_service_request(
             "POST",
             f"{root}{endpoint}",
-            headers=build_headers(api_key, json_body=False),
+            headers=post_headers,
             data=form_data,
             files=files,
             timeout=req_timeout,
         )
     else:
+        post_headers = build_headers(api_key)
+        post_headers["Idempotency-Key"] = idem_key
         resp = _safe_service_request(
             "POST",
             f"{root}{endpoint}",
-            headers=build_headers(api_key),
+            headers=post_headers,
             json_body=payload,
             timeout=req_timeout,
         )
@@ -1122,15 +1303,53 @@ def submit_and_poll_video(
     *,
     api_key: str,
     payload: dict[str, Any],
-    poll_interval: int = 5,
-    timeout: int = 600,
+    poll_interval: int | None = None,
+    timeout: int | None = None,
+    idempotency_key: str = "",
 ) -> tuple[str, str, dict[str, Any]]:
-    """Submit unified POST /v1/videos and poll GET /v1/videos/{task_id} strictly on ModelPop's HTTPS host."""
+    """Submit unified POST /v1/videos with Idempotency-Key and poll GET /v1/videos/{task_id} with transient retry."""
     root = resolve_base_url()
+    model_id = str(payload.get("model") or "unknown")
+    effective_timeout = int(timeout) if (timeout is not None and int(timeout) > 0) else default_video_timeout(model_id)
+    effective_poll_interval = (
+        max(2, int(poll_interval)) if (poll_interval is not None and int(poll_interval) > 0) else default_video_poll_interval(model_id)
+    )
+    idem_key = (idempotency_key or "").strip() or f"comfyui-vid-{uuid.uuid4().hex}"
     headers = build_headers(api_key)
-    resp = _safe_service_request("POST", f"{root}/v1/videos", headers=headers, json_body=payload, timeout=60)
-    raise_for_api_error(resp, f"video submit ({payload.get('model', 'unknown')})")
-    submitted = resp.json()
+    headers["Idempotency-Key"] = idem_key
+
+    submitted: dict[str, Any] | None = None
+    last_submit_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            resp = _safe_service_request("POST", f"{root}/v1/videos", headers=headers, json_body=payload, timeout=60)
+        except requests.RequestException as exc:
+            last_submit_exc = exc
+            if attempt < 2:
+                time.sleep(min(5, 2 ** attempt))
+                continue
+            raise RuntimeError(f"ModelPop video submit ({model_id}) failed after retries: {exc}") from exc
+
+        status_code = getattr(resp, "status_code", 200)
+        if isinstance(status_code, int) and status_code in TRANSIENT_HTTP_CODES and attempt < 2:
+            time.sleep(min(5, 2 ** attempt))
+            continue
+        raise_for_api_error(resp, f"video submit ({model_id})")
+        try:
+            parsed = resp.json()
+            if not isinstance(parsed, dict):
+                raise ValueError(f"Expected JSON object from /v1/videos, got {type(parsed).__name__}")
+            submitted = parsed
+            break
+        except ValueError as exc:
+            last_submit_exc = exc
+            if attempt < 2:
+                time.sleep(min(5, 2 ** attempt))
+                continue
+            raise RuntimeError(f"ModelPop video submit ({model_id}) returned invalid JSON after retries: {exc}") from exc
+
+    if submitted is None:
+        raise RuntimeError(f"ModelPop video submit ({model_id}) failed: {last_submit_exc}")
 
     task_id = str(
         submitted.get("id")
@@ -1142,17 +1361,48 @@ def submit_and_poll_video(
         direct_url = extract_video_url(submitted)
         return direct_url, "", submitted
 
-    deadline = time.time() + timeout
+    deadline = time.time() + effective_timeout
     poll_url = f"{root}/v1/videos/{quote(task_id, safe='')}"
+    consecutive_transient_errors = 0
     while time.time() < deadline:
-        poll = _safe_service_request(
-            "GET",
-            poll_url,
-            headers=build_headers(api_key, json_body=False),
-            timeout=30,
-        )
+        try:
+            poll = _safe_service_request(
+                "GET",
+                poll_url,
+                headers=build_headers(api_key, json_body=False),
+                timeout=30,
+            )
+        except requests.RequestException as exc:
+            consecutive_transient_errors += 1
+            if consecutive_transient_errors >= 10:
+                raise RuntimeError(
+                    f"ModelPop video poll ({task_id}) failed after {consecutive_transient_errors} consecutive network errors: {exc}"
+                ) from exc
+            time.sleep(effective_poll_interval)
+            continue
+
+        poll_status = getattr(poll, "status_code", 200)
+        if isinstance(poll_status, int) and poll_status in TRANSIENT_HTTP_CODES:
+            consecutive_transient_errors += 1
+            if consecutive_transient_errors >= 10:
+                raise_for_api_error(poll, f"video poll ({task_id})")
+            time.sleep(effective_poll_interval)
+            continue
         raise_for_api_error(poll, f"video poll ({task_id})")
-        body = poll.json()
+        try:
+            body = poll.json()
+            if not isinstance(body, dict):
+                raise ValueError(f"Non-object poll payload: {type(body).__name__}")
+            consecutive_transient_errors = 0
+        except ValueError as exc:
+            consecutive_transient_errors += 1
+            if consecutive_transient_errors >= 10:
+                raise RuntimeError(
+                    f"ModelPop video poll ({task_id}) returned invalid JSON {consecutive_transient_errors} times: {exc}"
+                ) from exc
+            time.sleep(effective_poll_interval)
+            continue
+
         status = str(body.get("status") or body.get("state") or "").strip().lower()
         if status in SUCCESS_STATUSES:
             direct_url = extract_video_url(body)
@@ -1167,6 +1417,6 @@ def submit_and_poll_video(
                 f"ModelPop video task {task_id} failed (no charge for failed generations — $0 automatically refunded): "
                 f"{err_detail}"
             )
-        time.sleep(max(2, int(poll_interval)))
+        time.sleep(effective_poll_interval)
 
-    raise TimeoutError(f"Timed out after {timeout}s waiting for ModelPop video task {task_id}.")
+    raise TimeoutError(f"Timed out after {effective_timeout}s waiting for ModelPop video task {task_id}.")

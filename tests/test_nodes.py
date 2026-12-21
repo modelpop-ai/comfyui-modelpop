@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import io
+import json
 import os
 import socket
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import requests
 from PIL import Image
 
 PKG_DIR = Path(__file__).resolve().parents[1]
@@ -66,6 +68,14 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertIn("first_frame_image", video_inputs["optional"])
         self.assertIn("last_frame_image", video_inputs["optional"])
         self.assertIn("reference_images", video_inputs["optional"])
+        self.assertIn("reference_video_urls", video_inputs["optional"])
+        self.assertIn("reference_audio_urls", video_inputs["optional"])
+        self.assertIn("timeout_seconds", video_inputs["optional"])
+        # Backwards-compatibility invariant: newly added widgets MUST come strictly after download_to_output
+        opt_keys = list(video_inputs["optional"].keys())
+        self.assertLess(opt_keys.index("download_to_output"), opt_keys.index("reference_video_urls"))
+        self.assertLess(opt_keys.index("reference_video_urls"), opt_keys.index("reference_audio_urls"))
+        self.assertLess(opt_keys.index("reference_audio_urls"), opt_keys.index("timeout_seconds"))
 
         image_inputs = mod.NODE_CLASS_MAPPINGS["ModelPopImageNode"].INPUT_TYPES()
         self.assertIn("1.5K", image_inputs["required"]["resolution"][0])
@@ -323,6 +333,266 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                     duration=6,
                     first_frame=bad_url,
                 )
+        # Magi-2 multimodal video/audio refs (deduplicated, max 5 each, https-only)
+        magi_multi = client.build_video_payload(
+            model="magi-2",
+            prompt="follow reference camera",
+            duration=8,
+            reference_videos=["https://example.com/v1.mp4", "https://example.com/v1.mp4", "https://example.com/v2.mp4"],
+            reference_audios=["https://example.com/a1.mp3"],
+        )
+        self.assertEqual(magi_multi["videos"], ["https://example.com/v1.mp4", "https://example.com/v2.mp4"])
+        self.assertEqual(magi_multi["audios"], ["https://example.com/a1.mp3"])
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="magi-2",
+                prompt="too many vids",
+                duration=5,
+                reference_videos=[f"https://example.com/v{i}.mp4" for i in range(6)],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="magi-2",
+                prompt="http audio",
+                duration=5,
+                reference_audios=["http://example.com/a1.mp3"],
+            )
+
+    def test_seedance26_and_flash_contracts_and_guards(self) -> None:
+        self.assertEqual(client._classify_model_modality({"model_name": "seedance-2.6"}), "video")
+        self.assertEqual(client.default_video_resolution("seedance-2.6"), "720p")
+        self.assertEqual(client.default_video_timeout("seedance-2.6"), 1260)
+        self.assertEqual(client.default_video_timeout("seedance-2.6-flash"), 1260)
+        self.assertEqual(client.default_video_poll_interval("seedance-2.6"), 12)
+        self.assertEqual(client.default_video_timeout("seedance-2.5"), 600)
+
+        # 1) Flagship 4K + first/last frame + audio ref
+        fl = client.build_video_payload(
+            model="seedance-2.6",
+            prompt="ocean sunrise",
+            duration=6,
+            resolution="4K",
+            aspect_ratio="16:9",
+            first_frame="https://example.com/s1.png",
+            last_frame="https://example.com/s2.png",
+            reference_audios=["https://example.com/a1.mp3"],
+        )
+        self.assertEqual(fl["resolution"], "4k")
+        self.assertEqual(fl["duration"], 6)
+        self.assertEqual(fl["seconds"], "6")
+        self.assertEqual(fl["first_frame"], "https://example.com/s1.png")
+        self.assertEqual(fl["last_frame"], "https://example.com/s2.png")
+        self.assertEqual(fl["audios"], ["https://example.com/a1.mp3"])
+        self.assertNotIn("metadata", fl)
+        self.assertNotIn("input_reference", fl)
+
+        # 2) Single first_frame normalizes to images[] (matches MCP v1.1.7) + Omni-Ref videos/audios
+        omni = client.build_video_payload(
+            model="seedance-2.6",
+            prompt="follow @Video1 camera orbit",
+            duration=5,
+            resolution="auto",
+            aspect_ratio="16:9",
+            first_frame="https://example.com/char.png",
+            reference_images=["https://example.com/char.png", "https://example.com/prop.png"],
+            reference_videos=["https://example.com/v1.mp4"],
+            reference_audios=["https://example.com/a1.mp3"],
+        )
+        self.assertEqual(omni["resolution"], "720p")
+        self.assertEqual(omni["images"], ["https://example.com/char.png", "https://example.com/prop.png"])
+        self.assertEqual(omni["videos"], ["https://example.com/v1.mp4"])
+        self.assertEqual(omni["audios"], ["https://example.com/a1.mp3"])
+        self.assertNotIn("first_frame", omni)
+
+        # 3) Flash rejects 4k and enforces 10 img / 5 vid / 5 aud caps
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="seedance-2.6-flash", prompt="test", duration=5, resolution="4k")
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="seedance-2.6-flash",
+                prompt="test",
+                duration=5,
+                reference_videos=[f"https://example.com/v{i}.mp4" for i in range(6)],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="seedance-2.6-flash",
+                prompt="test",
+                duration=5,
+                reference_images=[f"https://example.com/i{i}.png" for i in range(11)],
+            )
+
+        # 4) Rejects -1/out-of-range/bool duration, generate_audio=False, orphan last_frame, frame+ref/video mix, data:/http://
+        for bad_dur in (-1, 3, 31, True, 5.5):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="seedance-2.6", prompt="x", duration=bad_dur)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="seedance-2.6", prompt="x", duration=5, generate_audio=False)
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="seedance-2.6", prompt="x", duration=5, last_frame="https://example.com/e.png")
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="seedance-2.6",
+                prompt="x",
+                duration=5,
+                first_frame="https://example.com/s.png",
+                last_frame="https://example.com/e.png",
+                reference_videos=["https://example.com/v.mp4"],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="seedance-2.6",
+                prompt="x",
+                duration=5,
+                first_frame="data:image/png;base64,AAAA",
+            )
+
+    def test_kling45_preview_contracts_and_guards(self) -> None:
+        self.assertEqual(client._classify_model_modality({"model_name": "kling-4.5-preview"}), "video")
+        self.assertEqual(client.default_video_resolution("kling-4.5-preview"), "1080P")
+        self.assertEqual(client.default_video_timeout("kling-4.5-preview"), 1260)
+
+        payload = client.build_video_payload(
+            model="kling-4.5-preview",
+            prompt="continuous 45s steadicam courtyard walk",
+            duration=45,
+            resolution="auto",
+            aspect_ratio="16:9",
+            first_frame="https://example.com/start.png",
+            last_frame="https://example.com/end.png",
+        )
+        self.assertEqual(payload["model"], "kling-4.5-preview")
+        self.assertEqual(payload["resolution"], "1080P")
+        self.assertEqual(payload["duration"], 45)
+        self.assertEqual(payload["seconds"], "45")
+        self.assertEqual(payload["start_image_url"], "https://example.com/start.png")
+        self.assertEqual(payload["end_image_url"], "https://example.com/end.png")
+        self.assertNotIn("first_frame", payload)
+
+        # Rejects non-1080P, bad durations, >2500 prompt, generate_audio=False, ref video/audio, >2 images, orphan last_frame
+        for bad_res in ("480p", "720p", "4k"):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="kling-4.5-preview", prompt="test", duration=5, resolution=bad_res)
+        for bad_dur in (-1, 3, 46, False):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="kling-4.5-preview", prompt="test", duration=bad_dur)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="kling-4.5-preview", prompt="a" * 2501, duration=5)
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="kling-4.5-preview", prompt="test", duration=5, generate_audio=False)
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="kling-4.5-preview",
+                prompt="test",
+                duration=5,
+                reference_videos=["https://example.com/v1.mp4"],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="kling-4.5-preview",
+                prompt="test",
+                duration=5,
+                reference_images=["https://example.com/1.png", "https://example.com/2.png", "https://example.com/3.png"],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="kling-4.5-preview",
+                prompt="test",
+                duration=5,
+                last_frame="https://example.com/end.png",
+            )
+
+    @patch("comfyui_modelpop.modelpop_client.time.sleep", return_value=None)
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
+    def test_video_idempotency_key_transient_retries_and_explicit_timeout(
+        self, mock_req: MagicMock, _mock_dns: MagicMock, _mock_sleep: MagicMock
+    ) -> None:
+        # 1) Submit recovers from transient HTTP 503 reusing the EXACT same Idempotency-Key,
+        #    and poll survives transient HTTP 502 + ConnectionError + non-JSON before succeeding.
+        resp_503 = MagicMock(status_code=503, headers={}, text="temporarily unavailable")
+        resp_502 = MagicMock(status_code=502, headers={}, text="bad gateway")
+        resp_bad_json = MagicMock(status_code=200, headers={}, text="<html>502</html>")
+        resp_bad_json.json.side_effect = ValueError("not json")
+        mock_req.side_effect = [
+            resp_503,
+            _ok_resp({"id": "vid_retry_1"}),
+            resp_502,
+            requests.ConnectionError("transient reset"),
+            resp_bad_json,
+            _ok_resp({"id": "vid_retry_1", "status": "completed", "video_url": "https://modelpop.dev/v1/media/o/ok.mp4"}),
+        ]
+        url, task_id, _ = client.submit_and_poll_video(
+            api_key="sk-test",
+            payload={"model": "seedance-2.6", "prompt": "retry test"},
+            poll_interval=2,
+            timeout=120,
+        )
+        self.assertEqual(task_id, "vid_retry_1")
+        self.assertEqual(url, "https://modelpop.dev/v1/media/o/ok.mp4")
+        idem_1 = mock_req.call_args_list[0].kwargs["headers"].get("Idempotency-Key")
+        idem_2 = mock_req.call_args_list[1].kwargs["headers"].get("Idempotency-Key")
+        self.assertTrue(idem_1 and idem_1 == idem_2)
+
+        # 2) Explicit TimeoutError when deadline expires (never silent success!)
+        mock_req.reset_mock()
+        mock_req.side_effect = [_ok_resp({"id": "vid_slow_1"})]
+        with patch("comfyui_modelpop.modelpop_client.time.time", side_effect=[100.0, 200.0]):
+            with self.assertRaises(TimeoutError):
+                client.submit_and_poll_video(
+                    api_key="sk-test",
+                    payload={"model": "kling-4.5-preview", "prompt": "slow test"},
+                    timeout=10,
+                )
+
+        # 3) SSRF security ValueError during submit/poll aborts IMMEDIATELY (zero retries!)
+        mock_req.reset_mock()
+        redir_evil = MagicMock(status_code=302, headers={"Location": "http://127.0.0.1:8188/prompt"})
+        mock_req.side_effect = [redir_evil]
+        with self.assertRaises(ValueError):
+            client.submit_and_poll_video(
+                api_key="sk-test",
+                payload={"model": "seedance-2.6", "prompt": "ssrf test"},
+            )
+        self.assertEqual(mock_req.call_count, 1)
+
+    def test_bundled_comfyui_workflows_valid_json_and_payload_contracts(self) -> None:
+        workflow_dir = PKG_DIR / "workflows"
+        json_files = sorted(workflow_dir.glob("*.json"))
+        self.assertGreaterEqual(len(json_files), 4)
+        for wf_path in json_files:
+            wf = json.loads(wf_path.read_text(encoding="utf-8"))
+            self.assertIn("nodes", wf, f"Missing nodes in {wf_path.name}")
+            for node in wf["nodes"]:
+                node_type = node.get("type")
+                wv = node.get("widgets_values") or []
+                if node_type == "ModelPopVideoNode":
+                    self.assertGreaterEqual(len(wv), 12, f"{wf_path.name} missing required ModelPopVideoNode widgets")
+                    payload = client.build_video_payload(
+                        model=wv[0],
+                        prompt=wv[1],
+                        resolution=wv[2],
+                        duration=wv[3],
+                        aspect_ratio=wv[4],
+                        generate_audio=wv[5],
+                        first_frame=wv[7] if len(wv) > 7 else "",
+                        last_frame=wv[8] if len(wv) > 8 else "",
+                        reference_images=client.parse_url_lines(wv[9], limit=50) if len(wv) > 9 else [],
+                        reference_videos=client.parse_https_url_lines(wv[12], limit=15) if len(wv) > 12 else [],
+                        reference_audios=client.parse_https_url_lines(wv[13], limit=15) if len(wv) > 13 else [],
+                    )
+                    self.assertEqual(payload["model"], wv[0])
+                elif node_type == "ModelPopImageNode":
+                    self.assertGreaterEqual(len(wv), 7, f"{wf_path.name} missing required ModelPopImageNode widgets")
+                    ep, payload = client.build_image_payload(
+                        model=wv[0],
+                        prompt=wv[1],
+                        resolution=wv[2],
+                        n=wv[3],
+                        aspect_ratio=wv[6],
+                    )
+                    self.assertEqual(ep, "/v1/images/generations")
+                    self.assertEqual(payload["model"], wv[0])
 
     def test_minimax_h3_no_duplicate_first_frame_and_total_9_cap(self) -> None:
         refs = [f"https://example.com/ref-{i}.png" for i in range(9)]

@@ -1,0 +1,96 @@
+{
+  "id": "b7b0e8d4-2026-4c12-9a18-100000000004",
+  "revision": 0,
+  "last_node_id": 1,
+  "last_link_id": 0,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "ModelPopVideoNode",
+      "pos": [120, 120],
+      "size": [500, 520],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "first_frame_image",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "last_frame_image",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "reference_images",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video_url",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 0
+        },
+        {
+          "name": "local_video_path",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        },
+        {
+          "name": "task_id",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 2
+        },
+        {
+          "name": "metadata_json",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 3
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ModelPopVideoNode"
+      },
+      "widgets_values": [
+        "kling-4.5-preview",
+        "Continuous single-take steadicam shot following a watchmaker walking from a sunlit cobblestone courtyard into a warm timber workshop, picking up a brass loupe and inspecting a mechanical tourbillon movement under a desk lamp. Native 44.1kHz stereo audio: crisp footsteps transitioning from stone to wood, wooden door chime, and quiet mechanical ticking.",
+        "1080p",
+        10,
+        "16:9",
+        true,
+        "",
+        "",
+        "",
+        "",
+        "",
+        true,
+        "",
+        "",
+        0
+      ]
+    }
+  ],
+  "links": [],
+  "groups": [
+    {
+      "title": "ModelPop AI: Kling 4.5 Preview 1080P Long Take (4-45s, $0.149/s = $1.49/10s, -24% to -39% vs Official; 5-15m async queue)",
+      "bounding": [80, 50, 580, 620],
+      "color": "#6d514f"
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1.0,
+      "offset": [0, 0]
+    }
+  },
+  "version": 0.4
+}
