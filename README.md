@@ -2,7 +2,7 @@
 
 > **Officially Registered in ComfyUI Manager** (`ModelPop AI Multimodal API Nodes` · `id: comfyui-modelpop`): Open **ComfyUI Manager → Install Custom Nodes**, search **`ModelPop`**, and click **Install**!
 
-Run **every live ModelPop AI Video & Image model** — including **`seedance-2.6`** (native 4K + full Omni-Reference), **`kling-4.5-preview`** (4–45s 1080P continuous takes), **`magi-2`**, **`nano-banana-3`** (native 4K), **`MiniMax-H3`**, **`happywan`**, **`gpt-image-2.6`**, and **`midjourney-imagine-v8.2`** — inside **ComfyUI** behind **one pay-as-you-go API key** (`$5` minimum prepaid USD via Card, Apple Pay, Google Pay, or Alipay · `$0/month` subscription, `0%` top-up fee, **automatic `$0` refunds on failed jobs**, and native **`Idempotency-Key`** 24h retry protection).
+Run **every live ModelPop AI Video & Image model** — including **`seedance-2.6`** (native 4K + full Omni-Reference), **`kling-4.5-preview`** (4–45s 1080P continuous takes), **`magi-2`**, **`nano-banana-3`** (native 4K), **`MiniMax-H3`**, **`happywan`**, **`gpt-image-2.6`**, and **`midjourney-imagine-v8.2`** — inside **ComfyUI** behind **one pay-as-you-go API key** (`$5` minimum prepaid USD via Visa, Mastercard, AMEX, Apple Pay, Google Pay, Alipay, WeChat Pay & local wallets · `$0/month` subscription, `0%` top-up fee, **automatic `$0` refunds on failed jobs**, and native **`Idempotency-Key`** 24h retry protection).
 
 - **Live Dynamic Catalog:** Nodes automatically fetch newly launched models from `https://modelpop.dev/api/pricing` and include a **`custom_model_id`** override input — so Day-1 launches work immediately without waiting for a plugin update.
 - **Native ComfyUI `IMAGE` Wiring & Public HTTPS Media Guidance:**
