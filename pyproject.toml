@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-modelpop"
-description = "Official ModelPop AI multimodal pay-as-you-go API custom nodes for ComfyUI — ByteDance Seedance 2.6 (4K + Omni-Reference), Kling 4.5 Preview (4–45s 1080P), Sand AI Magi-2, Alibaba HappyWan, MiniMax-H3, Nano Banana 3 (4K), GPT Image 2.6, and Midjourney REST on one API key with Idempotency-Key retries and automatic $0 failure refunds."
-version = "1.0.2"
+description = "Official ModelPop AI multimodal pay-as-you-go API custom nodes for ComfyUI — Meta Muse Video 2.0 ($0.032/s), ByteDance Seedance 2.6 (4K + Omni-Reference), Kling 4.5 Preview (4–45s 1080P), Sand AI Magi-2, Alibaba HappyWan, MiniMax-H3, Nano Banana 3 (4K), GPT Image 2.6, and Midjourney REST on one API key with Idempotency-Key retries and automatic $0 failure refunds."
+version = "1.0.3"
 license = { file = "LICENSE" }
 dependencies = ["requests>=2.28.0", "Pillow>=9.0.0", "numpy>=1.24.0"]
 

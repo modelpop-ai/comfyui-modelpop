@@ -21,7 +21,7 @@ from PIL import Image
 
 DEFAULT_BASE_URL = "https://modelpop.dev"
 ALLOWED_SERVICE_DOMAIN = "modelpop.dev"
-CLIENT_VERSION = "1.0.2"
+CLIENT_VERSION = "1.0.3"
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 5
 
@@ -30,6 +30,7 @@ FAILURE_STATUSES = frozenset({"failed", "fail", "failure", "error", "expired", "
 TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 ASYNC_QUEUE_VIDEO_MODELS = frozenset(
     {
+        "muse-video-2",
         "seedance-2.6",
         "seedance-2.6-flash",
         "kling-4.5-preview",
@@ -56,6 +57,7 @@ DEFAULT_IMAGE_MODELS = [
 ]
 
 DEFAULT_VIDEO_MODELS = [
+    "muse-video-2",
     "seedance-2.6",
     "seedance-2.6-flash",
     "kling-4.5-preview",
@@ -425,6 +427,8 @@ def get_dynamic_model_choices(kind: str) -> list[str]:
 
 def default_video_resolution(model: str) -> str:
     lower = (model or "").strip().lower()
+    if "muse-video-2" in lower:
+        return "720P"
     if "kling-4.5" in lower or "kling4.5" in lower:
         return "1080P"
     if lower == "magi-2" or lower.startswith("magi-"):
@@ -591,6 +595,7 @@ def build_video_payload(
         raise ValueError("Both 'model' and 'prompt' are required.")
 
     lower = clean_model.lower()
+    is_muse2 = "muse-video-2" in lower
     is_seedance26 = lower in ("seedance-2.6", "seedance-2.6-flash")
     is_kling45 = "kling-4.5" in lower or "kling4.5" in lower
     is_magi = lower == "magi-2" or lower.startswith("magi-")
@@ -618,6 +623,49 @@ def build_video_payload(
         "model": clean_model,
         "prompt": clean_prompt,
     }
+
+    if is_muse2:
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 30:
+            raise ValueError(
+                f"Meta Muse Video 2.0 ({clean_model}) requires an integer duration between 4 and 30 seconds "
+                f"(got {duration!r}; auto/-1 is not supported)."
+            )
+        if res.upper() != "720P":
+            raise ValueError(
+                f"Meta Muse Video 2.0 ({clean_model}) supports 720P resolution only (got {res!r}; rejected at $0)."
+            )
+        if last_url and not img_url:
+            raise ValueError("Meta Muse Video 2.0 requires first_frame whenever last_frame is provided.")
+        unique_refs = _dedupe_urls(refs)
+        for candidate in [img_url, last_url, *unique_refs, *vids, *auds]:
+            if candidate and not candidate.lower().startswith("https://"):
+                raise ValueError(
+                    "Meta Muse Video 2.0 requires public https:// media URLs (inline ComfyUI IMAGE base64 data URIs "
+                    "and non-HTTPS URLs are not accepted directly on /v1/videos). Pass public https:// URLs in the URL fields."
+                )
+        if len(unique_refs) > 20:
+            raise ValueError(f"Meta Muse Video 2.0 supports at most 20 reference images (got {len(unique_refs)}).")
+        if len(vids) > 5:
+            raise ValueError(f"Meta Muse Video 2.0 supports at most 5 reference videos (got {len(vids)}).")
+        if len(auds) > 5:
+            raise ValueError(f"Meta Muse Video 2.0 supports at most 5 reference audios (got {len(auds)}).")
+        body["duration"] = duration
+        body["seconds"] = str(duration)
+        body["resolution"] = "720P"
+        if ratio and ratio.lower() != "adaptive":
+            body["aspect_ratio"] = ratio
+        body["generate_audio"] = bool(generate_audio)
+        if img_url:
+            body["first_frame"] = img_url
+        if last_url:
+            body["last_frame"] = last_url
+        if unique_refs:
+            body["images"] = unique_refs
+        if vids:
+            body["videos"] = vids
+        if auds:
+            body["audios"] = auds
+        return body
 
     if is_seedance26:
         is_flash = lower == "seedance-2.6-flash"

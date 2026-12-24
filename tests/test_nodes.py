@@ -983,6 +983,70 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 self.assertNotIn("\\", target.name)
                 self.assertNotIn("..", target.name)
 
+    def test_muse_video_2_payload_multimodal_and_guards(self) -> None:
+        self.assertEqual(client.default_video_resolution("muse-video-2"), "720P")
+        self.assertEqual(client.default_video_timeout("muse-video-2"), 1260)
+        body = client.build_video_payload(
+            model="muse-video-2",
+            prompt="Misty cedar coast sunrise dolly shot",
+            duration=6,
+            resolution="auto",
+            aspect_ratio="16:9",
+            generate_audio=True,
+            first_frame="https://example.com/start.png",
+            last_frame="https://example.com/end.png",
+            reference_images=["https://example.com/r1.png", "https://example.com/r2.png"],
+            reference_videos=["https://example.com/v1.mp4"],
+            reference_audios=["https://example.com/a1.mp3"],
+        )
+        self.assertEqual(
+            body,
+            {
+                "model": "muse-video-2",
+                "prompt": "Misty cedar coast sunrise dolly shot",
+                "duration": 6,
+                "seconds": "6",
+                "resolution": "720P",
+                "aspect_ratio": "16:9",
+                "generate_audio": True,
+                "first_frame": "https://example.com/start.png",
+                "last_frame": "https://example.com/end.png",
+                "images": ["https://example.com/r1.png", "https://example.com/r2.png"],
+                "videos": ["https://example.com/v1.mp4"],
+                "audios": ["https://example.com/a1.mp3"],
+            },
+        )
+        for bad_dur in (-1, 3, 31, True):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="muse-video-2", prompt="x", duration=bad_dur)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="muse-video-2", prompt="x", duration=5, resolution="1080P")
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="muse-video-2", prompt="x", duration=5, last_frame="https://example.com/e.png")
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="muse-video-2", prompt="x", duration=5, reference_videos=["http://example.com/v.mp4"])
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="muse-video-2",
+                prompt="x",
+                duration=5,
+                reference_images=[f"https://example.com/{i}.png" for i in range(21)],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="muse-video-2",
+                prompt="x",
+                duration=5,
+                reference_videos=[f"https://example.com/{i}.mp4" for i in range(6)],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="muse-video-2",
+                prompt="x",
+                duration=5,
+                reference_audios=[f"https://example.com/{i}.mp3" for i in range(6)],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
