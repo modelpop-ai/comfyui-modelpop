@@ -386,7 +386,7 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertNotIn("metadata", fl)
         self.assertNotIn("input_reference", fl)
 
-        # 2) Single first_frame normalizes to images[] (matches MCP v1.1.7) + Omni-Ref videos/audios
+        # 2) Single first_frame normalizes to images[] (matches MCP v1.1.10) + Omni-Ref videos/audios
         omni = client.build_video_payload(
             model="seedance-2.6",
             prompt="follow @Video1 camera orbit",
