@@ -1,6 +1,6 @@
-# ModelPop AI — Official ComfyUI Custom Nodes (`comfyui-modelpop`)
+# ModelPop AI (ModelPopAI) — Official ComfyUI Custom Nodes (`comfyui-modelpop`)
 
-> **Officially Registered in ComfyUI Manager** (`ModelPop AI Multimodal API Nodes` · `id: comfyui-modelpop`): Open **ComfyUI Manager → Install Custom Nodes**, search **`ModelPop`**, and click **Install**!
+> **Official Website:** [ModelPop AI (ModelPopAI)](https://modelpop.dev/) · **Officially Registered in ComfyUI Manager** (`ModelPop AI Multimodal API Nodes` · `id: comfyui-modelpop`): Open **ComfyUI Manager → Install Custom Nodes**, search **`ModelPop`**, and click **Install**!
 
 Run **every live ModelPop AI Video & Image model** — including **`muse-video-2`** (Meta Muse Video 2.0 `$0.032/s`, `-60%` vs Meta official, 20 imgs/5 videos/5 audios `$0` extra), **`seedance-2.6`** (native 4K + full Omni-Reference), **`kling-4.5-preview`** (4–45s 1080P continuous takes), **`magi-2`**, **`nano-banana-3`** (native 4K), **`MiniMax-H3`**, **`happywan`**, **`gpt-image-2.6`**, and **`midjourney-imagine-v8.2`** — inside **ComfyUI** behind **one pay-as-you-go API key** (`$5` minimum prepaid USD via Waffo Pancake MoR — Visa, Mastercard, AMEX, Apple Pay, Google Pay, Alipay, WeChat Pay & 18 global/local wallets · `$0/month` subscription, `0%` top-up fee, **automatic `$0` refunds on failed jobs**, native **`Idempotency-Key`** 24h retry protection; consumed API credits are non-refundable while remaining unused prepaid balance is refundable within 14 calendar days).
 
@@ -19,7 +19,7 @@ Run **every live ModelPop AI Video & Image model** — including **`muse-video-2
 ### Option 1: 1-Click via Official ComfyUI Manager (Recommended)
 1. Open **ComfyUI** → click **Manager** → **Install Custom Nodes**.
 2. Search for **`ModelPop`** (or **`comfyui-modelpop`**) and install **`ModelPop AI Multimodal API Nodes`**.
-3. Restart ComfyUI and set `MODELPOP_API_KEY="sk-your-key"` (or paste it into the optional `api_key` input on any node). Create a key at [https://modelpop.dev](https://modelpop.dev).
+3. Restart ComfyUI and set `MODELPOP_API_KEY="sk-your-key"` (or paste it into the optional `api_key` input on any node). Create a key at [ModelPop AI (ModelPopAI)](https://modelpop.dev/).
 
 ### Option 2: Manual `git clone`
 ```bash
