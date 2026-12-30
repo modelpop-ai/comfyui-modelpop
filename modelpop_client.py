@@ -999,8 +999,13 @@ def build_image_payload(
         if bad_flags:
             raise ValueError(
                 f"midjourney-imagine-v7 does not support {', '.join(bad_flags)} (upstream returns HTTP 400 at $0 charge). "
-                "Remove unsupported flags or switch to midjourney-imagine-v8.2 for --hd 2K."
+                "Remove unsupported flags or switch to midjourney-imagine-v9 or midjourney-imagine-v8.2 for --hd 2K."
             )
+
+    if lower == "midjourney-imagine-v9" and int(n) != 1:
+        raise ValueError(
+            f"midjourney-imagine-v9 returns 1 standalone artwork per call (n={n} rejected pre-flight at $0; use n=1)."
+        )
 
     is_async_mj = lower in ASYNC_MIDJOURNEY_MODELS
     is_sync_mj = lower.startswith("midjourney-imagine-") and not is_async_mj
@@ -1011,7 +1016,7 @@ def build_image_payload(
     if is_async_mj and has_refs:
         raise ValueError(
             f"Async {clean_model} (/generations) does not support reference images. "
-            "Switch model to midjourney-imagine-v8.2 for reference-image / --sref editing."
+            "Switch model to midjourney-imagine-v9 or midjourney-imagine-v8.2 for reference-image / --sref editing."
         )
 
     if is_seedream and int(n) != 1:

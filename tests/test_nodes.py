@@ -1069,5 +1069,13 @@ class TestComfyUIBackendContracts(unittest.TestCase):
             )
 
 
+        with self.assertRaises(ValueError):
+            client.build_image_payload(
+                model="midjourney-imagine-v9",
+                prompt="test v9",
+                n=2,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
