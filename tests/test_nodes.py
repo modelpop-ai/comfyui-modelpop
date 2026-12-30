@@ -836,6 +836,27 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertTrue(mock_req.call_args_list[0].args[1].endswith("/generations"))
         self.assertTrue(mock_req.call_args_list[1].args[1].endswith("/generations/mj_77"))
 
+    @patch("comfyui_modelpop.modelpop_client.socket.getaddrinfo", side_effect=_fake_public_dns)
+    @patch("comfyui_modelpop.modelpop_client.requests.request")
+    def test_midjourney_v9_sync_hd_toggle_and_single_ref(
+        self, mock_req: MagicMock, _mock_dns: MagicMock
+    ) -> None:
+        mock_req.return_value = _ok_resp({"data": [{"b64_json": _sample_png_b64()}]})
+        node = mod.NODE_CLASS_MAPPINGS["ModelPopMidjourneyNode"]()
+        tensor, _, _, _ = node.run(
+            model="midjourney-imagine-v9",
+            prompt="alpine studio --thinking",
+            hd_2k_v8_2_only=True,
+            reference_image_url="https://example.com/ref.png",
+            api_key="sk-test",
+        )
+        self.assertEqual(tuple(tensor.shape), (1, 6, 8, 3))
+        self.assertTrue(mock_req.call_args.args[1].endswith("/v1/images/generations"))
+        sent_body = mock_req.call_args.kwargs["json"]
+        self.assertEqual(sent_body["model"], "midjourney-imagine-v9")
+        self.assertIn("--hd", sent_body["prompt"])
+        self.assertEqual(sent_body["image"], "https://example.com/ref.png")
+
     def test_security_no_base_url_widget_and_env_host_locked_to_modelpop(self) -> None:
         # 1) No ComfyUI node may expose a user-controlled base_url widget
         for name, node_cls in mod.NODE_CLASS_MAPPINGS.items():

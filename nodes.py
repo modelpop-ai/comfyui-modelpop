@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -216,7 +217,7 @@ class ModelPopImageNode:
 
 
 class ModelPopMidjourneyNode:
-    """Midjourney REST API without Discord: V8.2 (--hd 2K), V7 (1K), and async 4-image grid ($0.045)."""
+    """Midjourney REST API without Discord: V9 (1 standalone artwork, --thinking/$0, --hd 2K), V8.2, V7 (1K), and async 4-image grid ($0.045)."""
 
     CATEGORY = "ModelPop AI/Image"
     RETURN_TYPES = ("IMAGE", "STRING", "STRING", "STRING")
@@ -258,7 +259,11 @@ class ModelPopMidjourneyNode:
     ) -> tuple[Any, str, str, str]:
         effective_model = resolve_model_id(model, custom_model_id)
         final_prompt = (prompt or "").strip()
-        if hd_2k_v8_2_only and effective_model.lower() == "midjourney-imagine-v8.2" and "--hd" not in final_prompt.lower():
+        if (
+            hd_2k_v8_2_only
+            and effective_model.lower() in {"midjourney-imagine-v9", "midjourney-imagine-v8.2"}
+            and not re.search(r"(?:^|[\s,;])--hd(?:=[^\s,;]+)?(?:$|[\s,;])", final_prompt, re.IGNORECASE)
+        ):
             final_prompt = f"{final_prompt} --hd"
 
         refs = parse_url_lines(reference_image_url, limit=1)
@@ -339,6 +344,6 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ModelPopVideoNode": "ModelPop Video (Unified — All Live Models)",
     "ModelPopImageNode": "ModelPop Image & Edit (GPT Image 2.6 / Nano Banana / Seedream)",
-    "ModelPopMidjourneyNode": "ModelPop Midjourney REST (No Discord — V8.2 / V7 / Grid)",
+    "ModelPopMidjourneyNode": "ModelPop Midjourney REST (No Discord — V9 / V8.2 / V7 / Grid)",
     "ModelPopListModelsNode": "ModelPop Live Catalog & Pricing",
 }

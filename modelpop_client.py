@@ -78,6 +78,7 @@ DEFAULT_VIDEO_MODELS = [
 ]
 
 DEFAULT_MIDJOURNEY_MODELS = [
+    "midjourney-imagine-v9",
     "midjourney-imagine-v8.2",
     "midjourney-imagine-v7",
     "midjourney-imagine",
