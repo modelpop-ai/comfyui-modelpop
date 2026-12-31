@@ -21,7 +21,7 @@ from PIL import Image
 
 DEFAULT_BASE_URL = "https://modelpop.dev"
 ALLOWED_SERVICE_DOMAIN = "modelpop.dev"
-CLIENT_VERSION = "1.0.3"
+CLIENT_VERSION = "1.0.4"
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 5
 
@@ -376,7 +376,7 @@ def _classify_model_modality(row: dict[str, Any]) -> str:
     if "midjourney" in name:
         return "midjourney"
     if any("video" in ep for ep in endpoints) or any(
-        tok in name for tok in ("kling", "magi-2", "magi", "seedance", "artsdance", "minimax-h3", "happywan", "wan3", "wan-3", "video", "sora", "veo")
+        tok in name for tok in ("kling", "magi-2", "magi", "seedance", "minimax-h3", "happywan", "wan3", "wan-3", "video", "sora", "veo")
     ):
         return "video"
     if any("image" in ep for ep in endpoints) or any(
@@ -600,7 +600,7 @@ def build_video_payload(
     is_seedance26 = lower in ("seedance-2.6", "seedance-2.6-flash")
     is_kling45 = "kling-4.5" in lower or "kling4.5" in lower
     is_magi = lower == "magi-2" or lower.startswith("magi-")
-    is_seedance = (not is_seedance26) and ("seedance" in lower or "artsdance" in lower)
+    is_seedance = (not is_seedance26) and ("seedance" in lower)
     is_happywan = "happywan" in lower
     is_minimax_h3 = "minimax-h3" in lower
     is_wan3 = bool(_WAN_RE.search(lower))
@@ -635,6 +635,13 @@ def build_video_payload(
             raise ValueError(
                 f"Meta Muse Video 2.0 ({clean_model}) supports 720P resolution only (got {res!r}; rejected at $0)."
             )
+        if ratio and ratio.lower() != "adaptive":
+            allowed_muse_ratios = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+            if ratio not in allowed_muse_ratios:
+                raise ValueError(
+                    f"Meta Muse Video 2.0 ({clean_model}) supports aspect ratios {', '.join(allowed_muse_ratios)} "
+                    f"only (got {ratio!r}; 9:21 is not supported)."
+                )
         if last_url and not img_url:
             raise ValueError("Meta Muse Video 2.0 requires first_frame whenever last_frame is provided.")
         unique_refs = _dedupe_urls(refs)
@@ -655,7 +662,8 @@ def build_video_payload(
         body["resolution"] = "720P"
         if ratio and ratio.lower() != "adaptive":
             body["aspect_ratio"] = ratio
-        body["generate_audio"] = bool(generate_audio)
+        # First+last frame interpolation requires synchronized native audio.
+        body["generate_audio"] = True if last_url else bool(generate_audio)
         if img_url:
             body["first_frame"] = img_url
         if last_url:
@@ -814,9 +822,25 @@ def build_video_payload(
         return body
 
     if is_seedance:
-        if duration > 0 or duration == -1:
-            body["duration"] = int(duration)
-            body["seconds"] = str(int(duration))
+        max_dur = 12 if ("1.5" in lower or "1.0" in lower) else (15 if "2.0" in lower else 30)
+        if isinstance(duration, bool) or not isinstance(duration, int) or (duration != -1 and (duration < 4 or duration > max_dur)):
+            raise ValueError(
+                f"{clean_model} requires an integer duration between 4 and {max_dur} seconds (or -1 for auto; got {duration!r})."
+            )
+        if last_url and not img_url:
+            raise ValueError(f"{clean_model} requires first_frame whenever last_frame is provided.")
+        for candidate in [*vids, *auds]:
+            if candidate and not candidate.lower().startswith("https://"):
+                raise ValueError(f"{clean_model} requires public https:// reference video/audio URLs.")
+        if last_url and (vids or auds):
+            raise ValueError(f"{clean_model} does not allow mixing first_frame/last_frame with reference videos or audios.")
+        if len(vids) > 3:
+            raise ValueError(f"{clean_model} supports at most 3 reference videos (got {len(vids)}).")
+        if len(auds) > 3:
+            raise ValueError(f"{clean_model} supports at most 3 reference audios (got {len(auds)}).")
+
+        body["duration"] = int(duration)
+        body["seconds"] = str(int(duration))
         meta: dict[str, Any] = {}
         norm_res = res.lower()
         body["resolution"] = norm_res
@@ -828,34 +852,75 @@ def build_video_payload(
         body["generate_audio"] = bool(generate_audio)
         meta["generate_audio"] = bool(generate_audio)
 
-        # Always emit metadata.content whenever ANY image input is supplied (including single first_frame),
-        # because Seedance builders read metadata.content / images rather than standalone input_reference.
-        if img_url or last_url or refs:
-            content: list[dict[str, Any]] = []
-            if img_url:
-                body["input_reference"] = img_url
-                content.append({"type": "image_url", "image_url": {"url": img_url}, "role": "first_frame"})
-            if last_url:
-                content.append({"type": "image_url", "image_url": {"url": last_url}, "role": "last_frame"})
-            for u in refs:
-                content.append({"type": "image_url", "image_url": {"url": u}, "role": "reference_image"})
+        # Never emit input_reference alongside metadata.content or multi-image arrays:
+        # relay_utils overwrites images=[input_reference] and Ark prepends images ahead of metadata.content.
+        if last_url:
+            content: list[dict[str, Any]] = [
+                {"type": "image_url", "image_url": {"url": img_url}, "role": "first_frame"},
+                {"type": "image_url", "image_url": {"url": last_url}, "role": "last_frame"},
+            ]
+            seen_frames = {img_url, last_url}
+            for u in _dedupe_urls(refs):
+                if u not in seen_frames:
+                    content.append({"type": "image_url", "image_url": {"url": u}, "role": "reference_image"})
             meta["content"] = content
+        elif img_url or refs:
+            all_imgs = _dedupe_urls([img_url, *refs])
+            if len(all_imgs) == 1:
+                body["input_reference"] = all_imgs[0]
+                body["images"] = all_imgs
+            elif len(all_imgs) > 1:
+                body["images"] = all_imgs
+
+        if vids:
+            body["videos"] = vids
+        if auds:
+            body["audio_urls"] = auds
+            aud_items = [{"type": "audio_url", "audio_url": {"url": u}, "role": "reference_audio"} for u in auds]
+            existing_content = meta.get("content")
+            meta["content"] = [*existing_content, *aud_items] if isinstance(existing_content, list) else aud_items
         if meta:
             body["metadata"] = meta
         return body
 
     if is_happywan:
-        for candidate in [img_url, last_url, *refs]:
-            if candidate.startswith("data:"):
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 45:
+            raise ValueError(
+                f"HappyWan ({clean_model}) requires an integer duration between 4 and 45 seconds "
+                f"(got {duration!r}; auto/-1 is not supported)."
+            )
+        norm_res = res.upper()
+        if norm_res not in ("480P", "720P", "1080P"):
+            raise ValueError(
+                f"HappyWan ({clean_model}) supports 480P, 720P, or 1080P resolution only (got {res!r}; rejected at $0)."
+            )
+        if last_url and not img_url:
+            raise ValueError("HappyWan (happywan) requires first_frame whenever last_frame is provided.")
+        unique_refs = _dedupe_urls(refs)
+        for candidate in [img_url, last_url, *unique_refs, *vids, *auds]:
+            if candidate and not candidate.lower().startswith("https://"):
                 raise ValueError(
-                    "HappyWan (happywan) requires public https:// image URLs for first_frame, last_frame, "
-                    "and reference_images (inline ComfyUI IMAGE base64 data URIs are not accepted by happywan). "
-                    "Pass public https:// URLs in the URL fields, or switch to seedance-2.5 / MiniMax-H3 / wan3.0-video."
+                    "HappyWan (happywan) requires public https:// media URLs for first_frame, last_frame, "
+                    "reference_images, reference_videos, and reference_audios (inline ComfyUI IMAGE base64 data URIs "
+                    "and non-HTTPS URLs are not accepted by happywan). Pass public https:// URLs in the URL fields."
                 )
-        if duration != 0:
-            body["duration"] = int(duration)  # supports -1 (smart auto) and 2..45
-            body["seconds"] = str(int(duration))
-        body["resolution"] = res.upper()
+        frame_urls = {u for u in (img_url, last_url) if u}
+        if frame_urls:
+            if vids or auds:
+                raise ValueError(
+                    "HappyWan (happywan) cannot mix first_frame/last_frame with reference_videos or reference_audios."
+                )
+            extra_refs = [u for u in unique_refs if u not in frame_urls]
+            if extra_refs:
+                raise ValueError(
+                    "HappyWan (happywan) cannot mix first_frame/last_frame with different reference_images URLs. "
+                    "Use either first_frame (+ optional last_frame) OR reference_images."
+                )
+        elif len(unique_refs) > 50:
+            raise ValueError(f"HappyWan (happywan) supports at most 50 reference images (got {len(unique_refs)}).")
+        body["duration"] = int(duration)
+        body["seconds"] = str(int(duration))
+        body["resolution"] = norm_res
         if ratio:
             body["ratio"] = ratio
         body["audio"] = bool(generate_audio)
@@ -864,33 +929,66 @@ def build_video_payload(
             body["first_frame"] = img_url
         if last_url:
             body["last_frame"] = last_url
-        if refs:
-            body["reference_images"] = refs
+        if not frame_urls:
+            if unique_refs:
+                body["reference_images"] = unique_refs
+            if vids:
+                body["videos"] = vids
+            if auds:
+                body["audios"] = auds
         return body
 
     if is_minimax_h3:
-        if duration > 0:
-            body["duration"] = int(duration)
-            body["seconds"] = str(int(duration))
-        body["resolution"] = res.upper()
+        is_h3_max = "h3-max" in lower or "h3_max" in lower
+        max_dur = 30 if is_h3_max else 15
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > max_dur:
+            raise ValueError(
+                f"{clean_model} requires an integer duration between 4 and {max_dur} seconds (got {duration!r})."
+            )
+        norm_res = res.upper()
+        allowed_h3_res = ("768P", "1080P", "2K", "4K") if is_h3_max else ("768P", "1080P", "2K")
+        if norm_res not in allowed_h3_res:
+            hint = " (use MiniMax-H3-Max for 4K)" if not is_h3_max and norm_res == "4K" else ""
+            raise ValueError(
+                f"{clean_model} supports {', '.join(allowed_h3_res)} resolution only{hint} (got {res!r}; rejected at $0)."
+            )
+        for candidate in [*vids, *auds]:
+            if candidate and not candidate.lower().startswith("https://"):
+                raise ValueError(f"{clean_model} requires public https:// reference video/audio URLs.")
+        if not is_h3_max and vids:
+            raise ValueError(
+                "MiniMax-H3 does not support reference_videos (use MiniMax-H3-Max for reference video input)."
+            )
+        body["duration"] = int(duration)
+        body["seconds"] = str(int(duration))
+        body["resolution"] = norm_res
         meta: dict[str, Any] = {}
         if ratio:
             body["ratio"] = ratio
             # MiniMax-H3 reads aspect ratio from metadata.ratio (top-level req.ratio alone is ignored).
             meta["ratio"] = ratio
-        if img_url and not last_url and not refs:
+        if img_url and not last_url and not refs and not vids and not auds:
             body["input_reference"] = img_url
-        elif img_url or last_url or refs:
+        elif img_url or last_url or refs or vids or auds:
             # Never send input_reference alongside metadata.content on MiniMax-H3/H3-Max (prevents
             # duplicating the first frame), and strictly cap combined frames + references to 9 images.
             content = []
+            img_count = 0
             if img_url:
                 content.append({"type": "image_url", "image_url": {"url": img_url}, "role": "first_frame"})
-            if last_url and len(content) < 9:
+                img_count += 1
+            if last_url and img_count < 9:
                 content.append({"type": "image_url", "image_url": {"url": last_url}, "role": "last_frame"})
-            remaining = max(0, 9 - len(content))
-            for u in refs[:remaining]:
+                img_count += 1
+            for u in _dedupe_urls(refs):
+                if img_count >= 9:
+                    break
                 content.append({"type": "image_url", "image_url": {"url": u}, "role": "reference_image"})
+                img_count += 1
+            for u in vids:
+                content.append({"type": "video_url", "video_url": {"url": u}})
+            for u in auds:
+                content.append({"type": "audio_url", "audio_url": {"url": u}, "role": "reference_audio"})
             meta["content"] = content
         if meta:
             body["metadata"] = meta
@@ -1002,16 +1100,26 @@ def build_image_payload(
                 "Remove unsupported flags or switch to midjourney-imagine-v9 or midjourney-imagine-v8.2 for --hd 2K."
             )
 
-    if lower == "midjourney-imagine-v9" and int(n) != 1:
-        raise ValueError(
-            f"midjourney-imagine-v9 returns 1 standalone artwork per call (n={n} rejected pre-flight at $0; use n=1)."
-        )
+    if lower == "midjourney-imagine-v9":
+        if int(n) != 1:
+            raise ValueError(
+                f"midjourney-imagine-v9 returns 1 standalone artwork per call (n={n} rejected pre-flight at $0; use n=1)."
+            )
+        if (resolution or "").strip().upper() == "4K" or re.search(
+            r"(?:^|[\s,;])--(?:4k|uhd)(?:=[^\s,;]+)?(?:$|[\s,;])", clean_prompt, re.IGNORECASE
+        ):
+            raise ValueError(
+                "midjourney-imagine-v9 supports 1K (default) and 2K (--hd) only; 4K output is not supported (rejected at $0)."
+            )
 
     is_async_mj = lower in ASYNC_MIDJOURNEY_MODELS
     is_sync_mj = lower.startswith("midjourney-imagine-") and not is_async_mj
     is_mj = is_async_mj or is_sync_mj
     is_seedream = "seedream" in lower
     is_unified_clarity = lower.startswith("gpt-image-2") or lower.startswith("nano-banana")
+
+    if is_sync_mj and len(refs) > 1:
+        raise ValueError(f"{clean_model} supports at most 1 reference image (got {len(refs)}).")
 
     if is_async_mj and has_refs:
         raise ValueError(

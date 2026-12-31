@@ -114,8 +114,8 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertTrue(len(v) > 0 and len(i) > 0 and len(m) > 0)
         self.assertEqual(mock_fetch.call_count, 1)
 
-    def test_seedance_single_first_frame_always_writes_metadata_content(self) -> None:
-        # Critical: even with ONLY 1 first_frame (no last_frame / refs), metadata.content must include it.
+    def test_seedance_no_duplicate_input_reference_and_duration_guards(self) -> None:
+        # 1) Single first_frame emits input_reference + images WITHOUT duplicating into metadata.content
         single = client.build_video_payload(
             model="seedance-2.5-cn",
             prompt="espresso macro",
@@ -127,12 +127,22 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertEqual(single["aspect_ratio"], "adaptive")
         self.assertEqual(single["metadata"]["ratio"], "adaptive")
         self.assertEqual(single["input_reference"], "https://example.com/start.png")
-        self.assertEqual(
-            single["metadata"]["content"],
-            [{"type": "image_url", "image_url": {"url": "https://example.com/start.png"}, "role": "first_frame"}],
-        )
+        self.assertEqual(single["images"], ["https://example.com/start.png"])
+        self.assertNotIn("content", single["metadata"])
 
-        # Two-frame tensor wire + smart duration -1
+        # 2) Multi-reference emits images[] WITHOUT input_reference or metadata.content (avoids single-image truncation)
+        multi = client.build_video_payload(
+            model="seedance-2.5",
+            prompt="multi character scene",
+            duration=5,
+            resolution="720p",
+            reference_images=["https://example.com/r1.png", "https://example.com/r2.png"],
+        )
+        self.assertNotIn("input_reference", multi)
+        self.assertEqual(multi["images"], ["https://example.com/r1.png", "https://example.com/r2.png"])
+        self.assertNotIn("content", multi["metadata"])
+
+        # 3) Two-frame tensor wire + smart duration -1 emits metadata.content WITHOUT input_reference or images
         uris = client.comfy_image_to_data_uris(_sample_comfy_image(2), max_images=2)
         both = client.build_video_payload(
             model="seedance-2.5-cn",
@@ -145,8 +155,19 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         )
         self.assertEqual(both["duration"], -1)
         self.assertEqual(both["resolution"], "4k")
+        self.assertNotIn("input_reference", both)
+        self.assertNotIn("images", both)
         self.assertEqual(both["metadata"]["content"][0]["role"], "first_frame")
         self.assertEqual(both["metadata"]["content"][1]["role"], "last_frame")
+
+        # 4) Duration lower bound >= 4s (allowing -1 auto) & per-model upper bounds
+        for bad_dur in (-2, 0, 1, 2, 3, 31, True):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="seedance-2.5", prompt="bad dur", duration=bad_dur)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="seedance-2.0", prompt="too long", duration=16)
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="seedance-2.5", prompt="orphan", duration=5, last_frame="https://example.com/e.png")
 
     def test_grok_video_frame_and_reference_modes_never_duplicate_first_image(self) -> None:
         # 1) Single first frame -> image only
@@ -269,30 +290,86 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 last_frame="https://example.com/f2.png",
             )
 
-    def test_happywan_supports_minus_one_duration_and_rejects_inline_data_uri(self) -> None:
+    def test_happywan_4_to_45s_and_frame_reference_mix_guards(self) -> None:
+        # 1) Valid 4..45s first+last frame (repeating same frame URL in reference_images is normalized cleanly)
         payload = client.build_video_payload(
             model="happywan",
             prompt="kyoto alley rain",
-            duration=-1,
+            duration=4,
             resolution="720p",
             aspect_ratio="16:9",
             generate_audio=True,
             first_frame="https://example.com/start.png",
             last_frame="https://example.com/end.png",
+            reference_images=["https://example.com/start.png"],
         )
-        self.assertEqual(payload["duration"], -1)
-        self.assertEqual(payload["seconds"], "-1")
+        self.assertEqual(payload["duration"], 4)
+        self.assertEqual(payload["seconds"], "4")
         self.assertEqual(payload["resolution"], "720P")
         self.assertEqual(payload["first_frame"], "https://example.com/start.png")
         self.assertEqual(payload["last_frame"], "https://example.com/end.png")
+        self.assertNotIn("reference_images", payload)
 
+        # 2) Valid 45s reference_images + reference_videos + reference_audios (without frames)
+        ref_payload = client.build_video_payload(
+            model="happywan",
+            prompt="character montage",
+            duration=45,
+            resolution="1080p",
+            reference_images=["https://example.com/r1.png", "https://example.com/r2.png"],
+            reference_videos=["https://example.com/v1.mp4"],
+            reference_audios=["https://example.com/a1.mp3"],
+        )
+        self.assertEqual(ref_payload["duration"], 45)
+        self.assertEqual(ref_payload["reference_images"], ["https://example.com/r1.png", "https://example.com/r2.png"])
+        self.assertEqual(ref_payload["videos"], ["https://example.com/v1.mp4"])
+        self.assertEqual(ref_payload["audios"], ["https://example.com/a1.mp3"])
+
+        # 3) Rejects duration outside 4..45 (incl. -1, 0, 2, 3, 46, bool) & invalid resolution
+        for bad_dur in (-1, 0, 2, 3, 46, True):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="happywan", prompt="test", duration=bad_dur)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="happywan", prompt="test", duration=5, resolution="4K")
+
+        # 4) Rejects mixing first_frame/last_frame with DIFFERENT reference_images URLs or reference videos/audios
         with self.assertRaises(ValueError):
             client.build_video_payload(
                 model="happywan",
-                prompt="test",
+                prompt="mix",
                 duration=5,
-                first_frame="data:image/png;base64,AAAA",
+                first_frame="https://example.com/start.png",
+                reference_images=["https://example.com/different.png"],
             )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="happywan",
+                prompt="mix flf",
+                duration=5,
+                first_frame="https://example.com/start.png",
+                last_frame="https://example.com/end.png",
+                reference_images=["https://example.com/start.png", "https://example.com/other.png"],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="happywan",
+                prompt="mix vid",
+                duration=5,
+                first_frame="https://example.com/start.png",
+                reference_videos=["https://example.com/v1.mp4"],
+            )
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="happywan",
+                prompt="orphan",
+                duration=5,
+                last_frame="https://example.com/end.png",
+            )
+
+        # 5) Rejects inline data: URIs and non-HTTPS URLs
+        for bad_url in ("data:image/png;base64,AAAA", "http://example.com/start.png"):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="happywan", prompt="test", duration=5, first_frame=bad_url)
 
     def test_magi2_native_audio_1080p_and_guards(self) -> None:
         self.assertEqual(client._classify_model_modality({"model_name": "magi-2"}), "video")
@@ -622,6 +699,37 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertEqual(single["input_reference"], "https://example.com/start.png")
         self.assertEqual(single["metadata"]["ratio"], "9:16")
         self.assertNotIn("content", single["metadata"])
+
+        # MiniMax-H3 disables 4K, rejects <4s / >15s / -1, and rejects reference_videos
+        with self.assertRaises(ValueError):
+            client.build_video_payload(model="MiniMax-H3", prompt="4k blocked", duration=5, resolution="4K")
+        for bad_dur in (-1, 0, 1, 2, 3, 16, True):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="MiniMax-H3", prompt="bad dur", duration=bad_dur)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            client.build_video_payload(
+                model="MiniMax-H3",
+                prompt="no v2v",
+                duration=5,
+                reference_videos=["https://example.com/v1.mp4"],
+            )
+
+        # MiniMax-H3-Max allows 4K, 4..30s, and reference_videos/audios
+        h3_max_4k = client.build_video_payload(
+            model="MiniMax-H3-Max",
+            prompt="4k ok",
+            duration=30,
+            resolution="4K",
+            reference_videos=["https://example.com/v1.mp4"],
+            reference_audios=["https://example.com/a1.mp3"],
+        )
+        self.assertEqual(h3_max_4k["resolution"], "4K")
+        self.assertEqual(h3_max_4k["duration"], 30)
+        self.assertEqual(h3_max_4k["metadata"]["content"][0]["type"], "video_url")
+        self.assertEqual(h3_max_4k["metadata"]["content"][1]["type"], "audio_url")
+        for bad_max_dur in (-1, 3, 31):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="MiniMax-H3-Max", prompt="bad dur", duration=bad_max_dur)
 
     def test_seedream_uses_size_and_image_array_and_enforces_n_equals_1(self) -> None:
         # 1) Text-to-image maps 1K + 16:9 -> 1344x768 in `size` (no ignored resolution/aspect_ratio)
@@ -1068,6 +1176,27 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 reference_audios=[f"https://example.com/{i}.mp3" for i in range(6)],
             )
 
+        # Muse Video 2.0 rejects 9:21 & unsupported ratios, and locks generate_audio=True on first+last frame
+        for bad_ratio in ("9:21", "32:9"):
+            with self.assertRaises(ValueError):
+                client.build_video_payload(model="muse-video-2", prompt="x", duration=5, aspect_ratio=bad_ratio)
+        flf_locked = client.build_video_payload(
+            model="muse-video-2",
+            prompt="transition",
+            duration=5,
+            aspect_ratio="21:9",
+            generate_audio=False,
+            first_frame="https://example.com/start.png",
+            last_frame="https://example.com/end.png",
+        )
+        self.assertTrue(flf_locked["generate_audio"])
+        t2v_silent = client.build_video_payload(
+            model="muse-video-2",
+            prompt="silent clip",
+            duration=5,
+            generate_audio=False,
+        )
+        self.assertFalse(t2v_silent["generate_audio"])
 
         with self.assertRaises(ValueError):
             client.build_image_payload(

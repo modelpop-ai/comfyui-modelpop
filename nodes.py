@@ -54,7 +54,7 @@ class ModelPopVideoNode:
                 "model": (video_models, {"default": video_models[0]}),
                 "prompt": ("STRING", {"multiline": True, "default": ""}),
                 "resolution": (["auto", "480p", "720p", "768P", "1080p", "2K", "4k"], {"default": "auto"}),
-                # Supports -1 (smart auto duration on HappyWan / Wan 3.0 / Seedance) and 1..45 seconds
+                # Supports -1 (smart auto duration on Seedance / Wan 3.0) and 4..45 seconds
                 "duration": ("INT", {"default": 5, "min": -1, "max": 45}),
                 "aspect_ratio": (["auto", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"], {"default": "auto"}),
                 "generate_audio": ("BOOLEAN", {"default": True}),
