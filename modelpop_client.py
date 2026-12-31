@@ -1068,11 +1068,32 @@ def build_video_payload(
     return body
 
 
+def inspect_mj_flag(text: str, names: tuple[str, ...]) -> tuple[bool, bool]:
+    """Scan whitespace/comma/semicolon-separated Midjourney tokens (last flag wins)."""
+    present = False
+    active = False
+    for tok in re.split(r"[\s,;]+", text or ""):
+        low = tok.lower()
+        for name in names:
+            prefix = f"--{name}"
+            if low == prefix:
+                present = True
+                active = True
+            elif low.startswith(prefix + "="):
+                present = True
+                active = low[len(prefix) + 1 :].strip() not in ("false", "0", "no", "off")
+    return present, active
+
+
+def has_active_mj_flag(text: str, names: tuple[str, ...]) -> bool:
+    return inspect_mj_flag(text, names)[1]
+
+
 def build_image_payload(
     *,
     model: str,
     prompt: str,
-    resolution: str = "2K",
+    resolution: str | None = None,
     aspect_ratio: str = "auto",
     n: int = 1,
     reference_images: list[str] | None = None,
@@ -1088,12 +1109,31 @@ def build_image_payload(
     refs = [str(u).strip() for u in (reference_images or []) if str(u).strip()]
     has_refs = bool(refs) or bool(has_binary_images)
 
+    is_async_mj = lower in ASYNC_MIDJOURNEY_MODELS
+    is_sync_mj = lower.startswith("midjourney-imagine-") and not is_async_mj
+    is_mj = is_async_mj or is_sync_mj
+    is_seedream = "seedream" in lower
+    is_unified_clarity = lower.startswith("gpt-image-2") or lower.startswith("nano-banana")
+
+    eff_resolution = ("auto" if is_mj else "2K") if resolution is None else resolution
+    norm_res = (eff_resolution or "").strip().upper()
+
+    if is_sync_mj and int(n) not in (1, 4):
+        raise ValueError(
+            f"{clean_model} returns 4 standalone PNGs per call (n={n} rejected pre-flight at $0; use n=1 or n=4)."
+        )
+
     if lower == "midjourney-imagine-v7":
-        bad_flags = [
-            flag
-            for flag in ("--hd", "--cref", "--stop")
-            if re.search(rf"(?:^|\s){re.escape(flag)}(?:\s|$)", clean_prompt, re.IGNORECASE)
-        ]
+        bad_flags: list[str] = []
+        if has_active_mj_flag(clean_prompt, ("hd",)):
+            bad_flags.append("--hd")
+        if has_active_mj_flag(clean_prompt, ("4k", "uhd")):
+            bad_flags.append("--4k")
+        for flag in ("--cref", "--stop"):
+            if re.search(rf"(?:^|[\s,;]){re.escape(flag)}(?:=[^\s,;]+)?(?:$|[\s,;])", clean_prompt, re.IGNORECASE):
+                bad_flags.append(flag)
+        if norm_res in ("2K", "4K") and "--hd" not in bad_flags:
+            bad_flags.append(f"--hd (resolution={norm_res})")
         if bad_flags:
             raise ValueError(
                 f"midjourney-imagine-v7 does not support {', '.join(bad_flags)} (upstream returns HTTP 400 at $0 charge). "
@@ -1101,22 +1141,17 @@ def build_image_payload(
             )
 
     if lower == "midjourney-imagine-v9":
-        if int(n) not in (1, 4):
-            raise ValueError(
-                f"midjourney-imagine-v9 returns 4 standalone PNGs per call (n={n} rejected pre-flight at $0; use n=1 or n=4)."
-            )
-        if (resolution or "").strip().upper() == "4K" or re.search(
-            r"(?:^|[\s,;])--(?:4k|uhd)(?:=[^\s,;]+)?(?:$|[\s,;])", clean_prompt, re.IGNORECASE
-        ):
+        if norm_res == "4K" or has_active_mj_flag(clean_prompt, ("4k", "uhd")):
             raise ValueError(
                 "midjourney-imagine-v9 supports 1K (default) and 2K (--hd) only; 4K output is not supported (rejected at $0)."
             )
 
-    is_async_mj = lower in ASYNC_MIDJOURNEY_MODELS
-    is_sync_mj = lower.startswith("midjourney-imagine-") and not is_async_mj
-    is_mj = is_async_mj or is_sync_mj
-    is_seedream = "seedream" in lower
-    is_unified_clarity = lower.startswith("gpt-image-2") or lower.startswith("nano-banana")
+    if lower in ("midjourney-imagine-v9", "midjourney-imagine-v8.2"):
+        hd_present, hd_active = inspect_mj_flag(clean_prompt, ("hd",))
+        if norm_res == "1K" and hd_active:
+            raise ValueError(f"{clean_model} has conflicting resolution (1K) and 2K/--hd parameters.")
+        if norm_res == "2K" and hd_present and not hd_active:
+            raise ValueError(f"{clean_model} has conflicting resolution (2K) and disabled --hd flag.")
 
     if is_sync_mj:
         max_mj_refs = 1 if lower == "midjourney-imagine-v7" else 4
@@ -1139,23 +1174,32 @@ def build_image_payload(
     else:
         endpoint = "/v1/images/generations"
 
+    effective_prompt = clean_prompt
+    if (
+        is_sync_mj
+        and lower != "midjourney-imagine-v7"
+        and norm_res == "2K"
+        and not has_active_mj_flag(effective_prompt, ("hd",))
+    ):
+        effective_prompt = f"{effective_prompt} --hd"
+
     body: dict[str, Any] = {
         "model": clean_model,
-        "prompt": clean_prompt,
+        "prompt": effective_prompt,
     }
 
     if is_seedream:
-        body["size"] = resolve_seedream_size(resolution, aspect_ratio)
+        body["size"] = resolve_seedream_size(eff_resolution, aspect_ratio)
         body["n"] = 1
         body["response_format"] = "b64_json"
     elif not is_mj:
         body["response_format"] = "b64_json"
-        if resolution and resolution.lower() != "auto":
-            body["resolution"] = resolution
+        if eff_resolution and eff_resolution.lower() != "auto":
+            body["resolution"] = eff_resolution
             if has_refs and is_unified_clarity:
                 # Multipart /v1/images/edits passes explicit clarity fields directly to image routes.
-                body["imageSize"] = resolution
-                body["quality"] = resolution
+                body["imageSize"] = eff_resolution
+                body["quality"] = eff_resolution
         if aspect_ratio and aspect_ratio.lower() != "auto":
             body["aspect_ratio"] = aspect_ratio
         if int(n) > 0:

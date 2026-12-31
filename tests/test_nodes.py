@@ -965,6 +965,19 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertIn("--hd", sent_body["prompt"])
         self.assertEqual(sent_body["image"], "https://example.com/ref.png")
 
+        # Multi-ref (up to 4 URLs) + --hd=false overridden when hd_2k_v8_2_only=True + --4k=false allowed
+        mock_req.reset_mock()
+        node.run(
+            model="midjourney-imagine-v9",
+            prompt="alpine studio --4k=false --hd=false",
+            hd_2k_v8_2_only=True,
+            reference_image_url="https://example.com/r1.png\nhttps://example.com/r2.png",
+            api_key="sk-test",
+        )
+        sent_multi = mock_req.call_args.kwargs["json"]
+        self.assertTrue(sent_multi["prompt"].endswith("--hd"))
+        self.assertEqual(sent_multi["images"], ["https://example.com/r1.png", "https://example.com/r2.png"])
+
     def test_security_no_base_url_widget_and_env_host_locked_to_modelpop(self) -> None:
         # 1) No ComfyUI node may expose a user-controlled base_url widget
         for name, node_cls in mod.NODE_CLASS_MAPPINGS.items():
@@ -1220,6 +1233,24 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 n=4,
                 reference_images=[f"https://example.com/{i}.png" for i in range(5)],
             )
+        # Token-aware flag & clarity conflict guards across V9 / V8.2 / V7
+        ep_v7_ok, body_v7_ok = client.build_image_payload(model="midjourney-imagine-v7", prompt="cabin")
+        self.assertEqual(ep_v7_ok, "/v1/images/generations")
+        self.assertEqual(body_v7_ok["prompt"], "cabin")
+        ep_v9_false4k, _ = client.build_image_payload(model="midjourney-imagine-v9", prompt="cabin --4k=false")
+        self.assertEqual(ep_v9_false4k, "/v1/images/generations")
+        for bad_call in (
+            {"model": "midjourney-imagine-v9", "prompt": "cabin --4k=false --4k"},
+            {"model": "midjourney-imagine-v9", "prompt": "cabin", "resolution": "4K"},
+            {"model": "midjourney-imagine-v9", "prompt": "cabin --hd", "resolution": "1K"},
+            {"model": "midjourney-imagine-v9", "prompt": "cabin --hd=false", "resolution": "2K"},
+            {"model": "midjourney-imagine-v8.2", "prompt": "cabin", "n": 2},
+            {"model": "midjourney-imagine-v7", "prompt": "cabin", "resolution": "2K"},
+            {"model": "midjourney-imagine-v7", "prompt": "cabin", "resolution": "4K"},
+            {"model": "midjourney-imagine-v7", "prompt": "cabin --hd=true"},
+        ):
+            with self.assertRaises(ValueError):
+                client.build_image_payload(**bad_call)
 
 
 if __name__ == "__main__":

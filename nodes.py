@@ -16,6 +16,7 @@ from .modelpop_client import (
     fetch_live_catalog,
     generate_images,
     get_dynamic_model_choices,
+    has_active_mj_flag,
     parse_https_url_lines,
     parse_url_lines,
     resolve_base_url,
@@ -242,7 +243,7 @@ class ModelPopMidjourneyNode:
             "optional": {
                 "reference_image": ("IMAGE",),
                 "custom_model_id": ("STRING", {"default": "", "multiline": False}),
-                "reference_image_url": ("STRING", {"default": "", "multiline": False}),
+                "reference_image_url": ("STRING", {"default": "", "multiline": True}),
                 "api_key": ("STRING", {"default": "", "multiline": False}),
             },
         }
@@ -262,13 +263,14 @@ class ModelPopMidjourneyNode:
         if (
             hd_2k_v8_2_only
             and effective_model.lower() in {"midjourney-imagine-v9", "midjourney-imagine-v8.2"}
-            and not re.search(r"(?:^|[\s,;])--hd(?:=[^\s,;]+)?(?:$|[\s,;])", final_prompt, re.IGNORECASE)
+            and not has_active_mj_flag(final_prompt, ("hd",))
         ):
             final_prompt = f"{final_prompt} --hd"
 
-        refs = parse_url_lines(reference_image_url, limit=1)
+        max_mj_refs = 1 if effective_model.lower() == "midjourney-imagine-v7" else 4
+        refs = parse_url_lines(reference_image_url, limit=max_mj_refs)
         if not refs and reference_image is not None:
-            refs = comfy_image_to_data_uris(reference_image, max_images=1)
+            refs = comfy_image_to_data_uris(reference_image, max_images=max_mj_refs)
 
         tensor, urls, task_id, raw = generate_images(
             api_key=api_key,
@@ -276,7 +278,7 @@ class ModelPopMidjourneyNode:
             prompt=final_prompt,
             resolution="auto",
             aspect_ratio="auto",
-            n=1,
+            n=4 if effective_model.lower().startswith("midjourney-imagine-") else 1,
             reference_images=refs,
         )
         return tensor, json.dumps(urls), task_id, json.dumps(raw)
