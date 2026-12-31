@@ -15,5 +15,5 @@ Install **`ModelPop AI Multimodal API Nodes`** (`comfyui-modelpop`) with 1 click
 - **Sand AI Magi-2 Prompts & Specs:** https://modelpop.dev/prompts/model/magi-2
 - **MiniMax-H3 Prompts & Specs:** https://modelpop.dev/prompts/model/minimax-h3
 - **Nano Banana 3 & Pro Prompts:** https://modelpop.dev/prompts/model/nano-banana
-- **HappyWan (Wan 4, 2–45s) Prompts:** https://modelpop.dev/prompts/model/happywan
+- **HappyWan (Wan 4, 4–45s) Prompts:** https://modelpop.dev/prompts/model/happywan
 - **30-Day Public `$0` Failure Refund Proof:** https://modelpop.dev/api/public/reliability
