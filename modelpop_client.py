@@ -6,6 +6,7 @@ import base64
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -1089,12 +1090,35 @@ def has_active_mj_flag(text: str, names: tuple[str, ...]) -> bool:
     return inspect_mj_flag(text, names)[1]
 
 
+def _infer_mj_aspect_ratio_from_size(width: int, height: int) -> str:
+    if width <= 0 or height <= 0 or width == height:
+        return ""
+    ratio = width / height
+    for label, target in (
+        ("16:9", 16 / 9),
+        ("9:16", 9 / 16),
+        ("21:9", 21 / 9),
+        ("9:21", 9 / 21),
+        ("3:2", 3 / 2),
+        ("2:3", 2 / 3),
+        ("4:3", 4 / 3),
+        ("3:4", 3 / 4),
+        ("5:4", 5 / 4),
+        ("4:5", 4 / 5),
+    ):
+        if abs(ratio - target) / target <= 0.025:
+            return label
+    g = math.gcd(width, height) or 1
+    return f"{width // g}:{height // g}"
+
+
 def build_image_payload(
     *,
     model: str,
     prompt: str,
     resolution: str | None = None,
     aspect_ratio: str = "auto",
+    size: str = "",
     n: int = 1,
     reference_images: list[str] | None = None,
     has_binary_images: bool = False,
@@ -1117,6 +1141,11 @@ def build_image_payload(
 
     eff_resolution = ("auto" if is_mj else "2K") if resolution is None else resolution
     norm_res = (eff_resolution or "").strip().upper()
+    clean_size = (size or "").strip()
+    size_m = re.match(r"^\s*(\d{3,5})\s*[xX*×]\s*(\d{3,5})\s*$", clean_size)
+    size_w = int(size_m.group(1)) if size_m else 0
+    size_h = int(size_m.group(2)) if size_m else 0
+    size_max_side = max(size_w, size_h)
 
     if is_sync_mj and int(n) not in (1, 4):
         raise ValueError(
@@ -1134,24 +1163,30 @@ def build_image_payload(
                 bad_flags.append(flag)
         if norm_res in ("2K", "4K") and "--hd" not in bad_flags:
             bad_flags.append(f"--hd (resolution={norm_res})")
+        if size_max_side >= 1800 and "--hd" not in bad_flags:
+            bad_flags.append(f"--hd (size={clean_size})")
         if bad_flags:
             raise ValueError(
                 f"midjourney-imagine-v7 does not support {', '.join(bad_flags)} (upstream returns HTTP 400 at $0 charge). "
                 "Remove unsupported flags or switch to midjourney-imagine-v9 or midjourney-imagine-v8.2 for --hd 2K."
             )
 
-    if lower == "midjourney-imagine-v9":
-        if norm_res == "4K" or has_active_mj_flag(clean_prompt, ("4k", "uhd")):
-            raise ValueError(
-                "midjourney-imagine-v9 supports 1K (default) and 2K (--hd) only; 4K output is not supported (rejected at $0)."
-            )
-
     if lower in ("midjourney-imagine-v9", "midjourney-imagine-v8.2"):
+        if (
+            norm_res == "4K"
+            or has_active_mj_flag(clean_prompt, ("4k", "uhd"))
+            or "4k" in clean_size.lower()
+            or "uhd" in clean_size.lower()
+            or size_max_side >= 3200
+        ):
+            raise ValueError(
+                f"{clean_model} supports 1K (default) and 2K (--hd) only; 4K (>=3200px) output is not supported (rejected at $0)."
+            )
         hd_present, hd_active = inspect_mj_flag(clean_prompt, ("hd",))
-        if norm_res == "1K" and hd_active:
+        if norm_res == "1K" and (size_max_side >= 1800 or hd_active):
             raise ValueError(f"{clean_model} has conflicting resolution (1K) and 2K/--hd parameters.")
-        if norm_res == "2K" and hd_present and not hd_active:
-            raise ValueError(f"{clean_model} has conflicting resolution (2K) and disabled --hd flag.")
+        if (norm_res == "2K" or (1800 <= size_max_side < 3200)) and hd_present and not hd_active:
+            raise ValueError(f"{clean_model} has conflicting resolution/size (2K) and disabled --hd flag.")
 
     if is_sync_mj:
         max_mj_refs = 4
@@ -1175,13 +1210,21 @@ def build_image_payload(
         endpoint = "/v1/images/generations"
 
     effective_prompt = clean_prompt
-    if (
-        is_sync_mj
-        and lower != "midjourney-imagine-v7"
-        and norm_res == "2K"
-        and not has_active_mj_flag(effective_prompt, ("hd",))
-    ):
-        effective_prompt = f"{effective_prompt} --hd"
+    if is_mj:
+        eff_ar = (
+            aspect_ratio.strip()
+            if aspect_ratio and aspect_ratio.strip().lower() != "auto"
+            else _infer_mj_aspect_ratio_from_size(size_w, size_h)
+        )
+        if eff_ar and not re.search(r"(?:^|[\s,;])--(?:ar|aspect)(?:=[^\s,;]+)?(?:$|[\s,;])", effective_prompt, re.IGNORECASE):
+            effective_prompt = f"{effective_prompt} --ar {eff_ar}"
+        if (
+            is_sync_mj
+            and lower != "midjourney-imagine-v7"
+            and (norm_res == "2K" or (1800 <= size_max_side < 3200))
+            and not has_active_mj_flag(effective_prompt, ("hd",))
+        ):
+            effective_prompt = f"{effective_prompt} --hd"
 
     body: dict[str, Any] = {
         "model": clean_model,

@@ -1244,14 +1244,22 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         self.assertEqual(body_v7_ok["images"], ["https://example.com/1.png", "https://example.com/2.png"])
         ep_v9_false4k, _ = client.build_image_payload(model="midjourney-imagine-v9", prompt="cabin --4k=false")
         self.assertEqual(ep_v9_false4k, "/v1/images/generations")
+        _, body_v9_wide = client.build_image_payload(model="midjourney-imagine-v9", prompt="cabin", size="2752x1536")
+        self.assertEqual(body_v9_wide["prompt"], "cabin --ar 16:9 --hd")
         for bad_call in (
             {"model": "midjourney-imagine-v9", "prompt": "cabin --4k=false --4k"},
             {"model": "midjourney-imagine-v9", "prompt": "cabin", "resolution": "4K"},
+            {"model": "midjourney-imagine-v9", "prompt": "cabin", "size": "3200x1800"},
             {"model": "midjourney-imagine-v9", "prompt": "cabin --hd", "resolution": "1K"},
             {"model": "midjourney-imagine-v9", "prompt": "cabin --hd=false", "resolution": "2K"},
+            {"model": "midjourney-imagine-v9", "prompt": "cabin --hd=false", "size": "2752x1536"},
             {"model": "midjourney-imagine-v8.2", "prompt": "cabin", "n": 2},
+            {"model": "midjourney-imagine-v8.2", "prompt": "cabin", "resolution": "4K"},
+            {"model": "midjourney-imagine-v8.2", "prompt": "cabin --4k"},
+            {"model": "midjourney-imagine-v8.2", "prompt": "cabin", "size": "3200x1800"},
             {"model": "midjourney-imagine-v7", "prompt": "cabin", "resolution": "2K"},
             {"model": "midjourney-imagine-v7", "prompt": "cabin", "resolution": "4K"},
+            {"model": "midjourney-imagine-v7", "prompt": "cabin", "size": "2048x2048"},
             {"model": "midjourney-imagine-v7", "prompt": "cabin --hd=true"},
         ):
             with self.assertRaises(ValueError):
