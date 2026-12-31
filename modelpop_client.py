@@ -1101,9 +1101,9 @@ def build_image_payload(
             )
 
     if lower == "midjourney-imagine-v9":
-        if int(n) != 1:
+        if int(n) not in (1, 4):
             raise ValueError(
-                f"midjourney-imagine-v9 returns 1 standalone artwork per call (n={n} rejected pre-flight at $0; use n=1)."
+                f"midjourney-imagine-v9 returns 4 standalone PNGs per call (n={n} rejected pre-flight at $0; use n=1 or n=4)."
             )
         if (resolution or "").strip().upper() == "4K" or re.search(
             r"(?:^|[\s,;])--(?:4k|uhd)(?:=[^\s,;]+)?(?:$|[\s,;])", clean_prompt, re.IGNORECASE
@@ -1118,8 +1118,10 @@ def build_image_payload(
     is_seedream = "seedream" in lower
     is_unified_clarity = lower.startswith("gpt-image-2") or lower.startswith("nano-banana")
 
-    if is_sync_mj and len(refs) > 1:
-        raise ValueError(f"{clean_model} supports at most 1 reference image (got {len(refs)}).")
+    if is_sync_mj:
+        max_mj_refs = 1 if lower == "midjourney-imagine-v7" else 4
+        if len(refs) > max_mj_refs:
+            raise ValueError(f"{clean_model} supports at most {max_mj_refs} reference image(s) (got {len(refs)}).")
 
     if is_async_mj and has_refs:
         raise ValueError(

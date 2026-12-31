@@ -217,7 +217,7 @@ class ModelPopImageNode:
 
 
 class ModelPopMidjourneyNode:
-    """Midjourney REST API without Discord: V9 (1 standalone artwork, --thinking/$0, --hd 2K), V8.2, V7 (1K), and async 4-image grid ($0.045)."""
+    """Midjourney REST API without Discord: V9 (4 pre-split PNGs/call, --thinking/$0, --hd 2K), V8.2, V7 (1K), and async 4-image grid ($0.045)."""
 
     CATEGORY = "ModelPop AI/Image"
     RETURN_TYPES = ("IMAGE", "STRING", "STRING", "STRING")

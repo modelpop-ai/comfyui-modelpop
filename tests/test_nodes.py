@@ -1198,11 +1198,27 @@ class TestComfyUIBackendContracts(unittest.TestCase):
         )
         self.assertFalse(t2v_silent["generate_audio"])
 
+        ep_v9_n4, body_v9_n4 = client.build_image_payload(
+            model="midjourney-imagine-v9",
+            prompt="test v9 4-img",
+            n=4,
+            reference_images=["https://example.com/1.png", "https://example.com/2.png"],
+        )
+        self.assertEqual(ep_v9_n4, "/v1/images/generations")
+        self.assertEqual(body_v9_n4["images"], ["https://example.com/1.png", "https://example.com/2.png"])
+        for bad_n in (2, 3, 5):
+            with self.assertRaises(ValueError):
+                client.build_image_payload(
+                    model="midjourney-imagine-v9",
+                    prompt="test v9",
+                    n=bad_n,
+                )
         with self.assertRaises(ValueError):
             client.build_image_payload(
                 model="midjourney-imagine-v9",
-                prompt="test v9",
-                n=2,
+                prompt="test v9 refs",
+                n=4,
+                reference_images=[f"https://example.com/{i}.png" for i in range(5)],
             )
 
 
