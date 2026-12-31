@@ -267,7 +267,7 @@ class ModelPopMidjourneyNode:
         ):
             final_prompt = f"{final_prompt} --hd"
 
-        max_mj_refs = 1 if effective_model.lower() == "midjourney-imagine-v7" else 4
+        max_mj_refs = 4
         refs = parse_url_lines(reference_image_url, limit=max_mj_refs)
         if not refs and reference_image is not None:
             refs = comfy_image_to_data_uris(reference_image, max_images=max_mj_refs)

@@ -1154,7 +1154,7 @@ def build_image_payload(
             raise ValueError(f"{clean_model} has conflicting resolution (2K) and disabled --hd flag.")
 
     if is_sync_mj:
-        max_mj_refs = 1 if lower == "midjourney-imagine-v7" else 4
+        max_mj_refs = 4
         if len(refs) > max_mj_refs:
             raise ValueError(f"{clean_model} supports at most {max_mj_refs} reference image(s) (got {len(refs)}).")
 

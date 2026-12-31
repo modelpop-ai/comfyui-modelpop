@@ -1234,9 +1234,14 @@ class TestComfyUIBackendContracts(unittest.TestCase):
                 reference_images=[f"https://example.com/{i}.png" for i in range(5)],
             )
         # Token-aware flag & clarity conflict guards across V9 / V8.2 / V7
-        ep_v7_ok, body_v7_ok = client.build_image_payload(model="midjourney-imagine-v7", prompt="cabin")
+        ep_v7_ok, body_v7_ok = client.build_image_payload(
+            model="midjourney-imagine-v7",
+            prompt="cabin",
+            reference_images=["https://example.com/1.png", "https://example.com/2.png"],
+        )
         self.assertEqual(ep_v7_ok, "/v1/images/generations")
         self.assertEqual(body_v7_ok["prompt"], "cabin")
+        self.assertEqual(body_v7_ok["images"], ["https://example.com/1.png", "https://example.com/2.png"])
         ep_v9_false4k, _ = client.build_image_payload(model="midjourney-imagine-v9", prompt="cabin --4k=false")
         self.assertEqual(ep_v9_false4k, "/v1/images/generations")
         for bad_call in (
